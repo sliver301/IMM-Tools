@@ -8,7 +8,7 @@
         <Style x:Key="Flat" TargetType="Button">
             <Setter Property="Foreground" Value="#FF3B6EA8"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Margin" Value="0,0,14,0"/>
+            <Setter Property="Margin" Value="0,0,12,0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -16,6 +16,9 @@
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
                                 <Setter TargetName="T" Property="TextDecorations" Value="Underline"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="T" Property="Foreground" Value="#FFB0B0B0"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -35,18 +38,29 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/>
                 <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/>
             </Grid.RowDefinitions>
             <Border Grid.Row="0" CornerRadius="5" Background="White" BorderBrush="#FFD5D5D5" BorderThickness="1" Margin="0,0,0,8">
                 <TextBox x:Name="SearchBox" BorderThickness="0" Background="Transparent" Height="24"
-                         Padding="6,0" VerticalContentAlignment="Center" TextChanged="search_changed"/>
+                         Padding="6,0" VerticalContentAlignment="Center" TextChanged="search_changed"
+                         ToolTip="Type to filter every section."/>
             </Border>
             <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="2,0,0,6">
-                <Button Content="All" Style="{StaticResource Flat}" Click="select_all"/>
-                <Button Content="None" Style="{StaticResource Flat}" Click="select_none"/>
-                <Button Content="Invert" Style="{StaticResource Flat}" Click="select_invert"/>
+                <Button Content="All" Style="{StaticResource Flat}" Click="select_all"
+                        ToolTip="Show everything listed below."/>
+                <Button Content="None" Style="{StaticResource Flat}" Click="select_none"
+                        ToolTip="Hide everything listed below."/>
+                <Button Content="Invert" Style="{StaticResource Flat}" Click="select_invert"
+                        ToolTip="Swap shown and hidden for everything listed below."/>
+                <Button x:Name="RestoreBtn" Content="Restore" Style="{StaticResource Flat}" Click="restore_clicked"
+                        ToolTipService.ShowOnDisabled="True"
+                        ToolTip="Go back to the restore point: how this view looked before your first change, or your last Keep."/>
+                <Button x:Name="KeepBtn" Content="Keep" Style="{StaticResource Flat}" Click="keep_clicked"
+                        ToolTip="Happy with this look? Make it the new restore point."/>
             </StackPanel>
-            <ScrollViewer Grid.Row="2" VerticalScrollBarVisibility="Auto">
+            <WrapPanel x:Name="TabBar" Grid.Row="2" Margin="2,0,0,6" Visibility="Collapsed"/>
+            <ScrollViewer Grid.Row="3" VerticalScrollBarVisibility="Auto">
                 <StackPanel x:Name="CatPanel" Margin="2,0,0,0"/>
             </ScrollViewer>
         </Grid>

@@ -1,4 +1,5 @@
-# Large Live Watcher, then the Workset Tools stack. Settings sits in the panel's slide-out.
+# Large Live Watcher, then the Workset Tools stack (Manager, Review, Check).
+# Settings sits in the panel's slide-out (the arrow under the panel).
 layout:
   - Live Watcher
   - Workset Tools

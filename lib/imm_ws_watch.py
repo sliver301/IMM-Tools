@@ -2,7 +2,8 @@
 """IMM Worksets: the live watcher. Started once from startup.py.
 
   * IUpdater (runs inside your own transaction, one undo step): puts each new
-    or pasted element of a mapped category on its mapped workset.
+    or pasted element on the workset of the first rule-based filter that
+    matches it.
   * DocumentChanged (read-only): first use of unmapped categories, the
     "N in a row" suggestion, work on worksets claimed by others.
   * Idling + ExternalEvent: everything that touches the UI or the active
@@ -17,23 +18,31 @@ from System import Action, Guid
 from System.Collections.Generic import List
 
 from Autodesk.Revit.DB import (
-    ChangePriority, Element, ElementId, ElementMulticategoryFilter,
+    BuiltInParameter, ChangePriority, Element, ElementId, ElementMulticategoryFilter,
     IUpdater, UpdaterId, UpdaterRegistry, WorksetId, WorksetKind
 )
 from Autodesk.Revit.DB.Events import UndoOperation
 from Autodesk.Revit.UI import ExternalEvent, IExternalEventHandler
 
+import imm_ws_audit as audit
 import imm_ws_common as common
 import imm_ws_core as core
+import imm_ws_filters as wsf
 import imm_ws_store as store
-from imm_ws_notify import (Notice, Notifier, KIND_INFO, KIND_SUCCESS,
-                           KIND_WARN)
+from imm_ws_notify import (Detail, Notice, Notifier, KIND_INFO, KIND_SUCCESS,
+                           KIND_WARN, KIND_DANGER)
 
 UPDATER_GUID = Guid('b3e6a0f4-2d7c-4f5e-9a41-6c8d2e1f7b90')
 FOLLOW_DELAY = 0.8          # seconds after the last placement before switching
 WARN_REPEAT = 600           # same "others' workset" warning at most every 10 min
 ACTIVITY_DEBOUNCE = 45      # seconds before sharing activity in the model
 MAX_SCAN = 3000             # elements looked at per change event
+# changing an element's type (walls, doors, any family) changes this one
+TYPE_PARAM = ElementId(BuiltInParameter.ELEM_TYPE_PARAM)
+
+
+def _n(n, word):
+    return '{} {}{}'.format(n, word, '' if n == 1 else 's')
 
 
 def _log(message):
@@ -51,6 +60,9 @@ class DocState(object):
         self.me = ''
         self.mapping = {}          # {cat int: ws int}
         self.type_map = {}         # {type id int: ws int}, wins over the category
+        self.filters = []          # compiled rule-based filters, first match wins
+        self.filter_mode = False   # the model has workset filters: the old mapping is ignored
+        self.filter_cats = set()   # categories some filter with a workset covers
         self.sources = {}
         self.conflicts = {}
         self.never = set()         # {cat int}
@@ -72,6 +84,8 @@ class DocState(object):
         self.last_activity_time = 0.0
         self.blocked = []           # filled by the updater
         self.moved = []             # filled by the updater
+        self.retyped = []           # (element id, from ws, to ws), filled by the updater
+        self.audit_pending = False  # look for elements on the wrong workset when idle
 
 
 # ==========================================================================
@@ -93,7 +107,7 @@ class WorksetUpdater(IUpdater):
         return 'IMM Workset Watcher'
 
     def GetAdditionalInformation(self):
-        return 'Puts new elements on their mapped workset (IMM pyRevit extension). Optional.'
+        return 'Puts new elements on the workset their filter says (IMM pyRevit extension). Optional.'
 
     def GetChangePriority(self):
         return ChangePriority.FreeStandingComponents
@@ -132,6 +146,11 @@ class Watcher(object):
         self.updater = None
         self.ext_event = None
         self.handlers = []
+        self.manager = None      # the Workset Manager, when open (modeless)
+        self.change_count = 0    # goes up with every model change (the Manager refreshes on it)
+        self.icon_timer = None
+        self.icon_ticks = 0
+        self.idle_seen = False   # Revit has finished starting up
 
     # ------------------------------------------------------------------
     # start / stop
@@ -160,10 +179,19 @@ class Watcher(object):
         self._hook(self.app, 'DocumentSynchronizedWithCentral', self.on_synced)
         self._hook(self.app, 'FamilyLoadedIntoDocument', self.on_family_loaded)
         self._hook(self.uiapp, 'Idling', self.on_idling)
+        try:
+            self._hook(self.uiapp, 'ThemeChanged', self.on_theme_changed)
+        except Exception:
+            pass    # older Revit: no theme event
 
         common.shared_set('STOP', Action(self.stop))
+        # buttons run in their own engines: they open the Manager through this
+        common.shared_set('OPEN_WS_MANAGER', Action[int, int](self.open_manager))
+        # the Check button: the after-sync check, now
+        common.shared_set('CHECK_WORKSETS', Action(self.check_now))
         common.shared_set('RUNNING', True)
         common.shared_set('ERROR', '')
+        self._start_icon_timer()
 
     def _addin_id(self):
         for getter in (lambda: self.app.ActiveAddInId,
@@ -191,6 +219,11 @@ class Watcher(object):
                 pass
         self.handlers = []
         try:
+            if self.icon_timer is not None:
+                self.icon_timer.Stop()
+        except Exception:
+            pass
+        try:
             if self.updater is not None:
                 UpdaterRegistry.UnregisterUpdater(self.updater.GetUpdaterId())
         except Exception:
@@ -199,6 +232,14 @@ class Watcher(object):
             self.notifier.close_all()
         except Exception:
             pass
+        try:
+            if self.manager is not None:
+                self.manager.allow_close = True
+                self.manager.Close()
+        except Exception:
+            pass
+        common.shared_set('OPEN_WS_MANAGER', None)
+        common.shared_set('CHECK_WORKSETS', None)
         common.shared_set('RUNNING', False)
 
     def alive(self):
@@ -254,6 +295,23 @@ class Watcher(object):
                     trigger_cats.add(int(key))
             except Exception:
                 pass
+        try:
+            merged = wsf.merge_filters(records)
+            state.filters = wsf.compile_all(merged)
+        except Exception:
+            merged = []
+            state.filters = []
+            _log('filters: ' + traceback.format_exc())
+        # since 2026-12-14 the filters replaced the category mapping; the old
+        # mapping only still works in models that have no filters at all
+        state.filter_mode = bool(merged)
+        if state.filter_mode:
+            mapping, type_map, trigger_cats = {}, {}, set()
+            sources, conflicts = {}, {}
+        state.filter_cats = set()
+        for c in state.filters:
+            trigger_cats |= c.cats
+            state.filter_cats |= c.cats
         state.mapping = mapping
         state.type_map = type_map
         state.sources = sources
@@ -282,10 +340,20 @@ class Watcher(object):
                                        Element.GetChangeTypeElementAddition())
         except Exception:
             _log('triggers: ' + traceback.format_exc())
+        # a new type can belong on another workset
+        try:
+            UpdaterRegistry.AddTrigger(uid, doc, ElementMulticategoryFilter(ids),
+                                       Element.GetChangeTypeParameter(TYPE_PARAM))
+        except Exception:
+            _log('type trigger: ' + traceback.format_exc())
 
     def target_for(self, state, el, cat):
-        """The workset an element belongs on: its type's rule first, then
-        its category's."""
+        """The workset an element belongs on: the first rule-based filter
+        that matches it, then its type's rule, then its category's."""
+        if state.filters:
+            hit = wsf.first_match(state.filters, el, cat)
+            if hit is not None:
+                return hit.ws
         if state.type_map:
             try:
                 target = state.type_map.get(common.eid_int(el.GetTypeId()))
@@ -306,13 +374,17 @@ class Watcher(object):
             return
         doc = data.GetDocument()
         state = self.state_for(doc, create=False)
-        if state is None or not (state.mapping or state.type_map):
+        if state is None or not (state.mapping or state.type_map or state.filters):
             return
         table = doc.GetWorksetTable()
         cache = {}
-        for eid in data.GetAddedElementIds():
+        added = list(data.GetAddedElementIds())
+        retyped = set(common.eid_int(i) for i in data.GetModifiedElementIds())
+        for eid in added + [common.make_eid(i) for i in retyped]:
             el = doc.GetElement(eid)
             if el is None or el.ViewSpecific or el.Category is None:
+                continue
+            if common.eid_int(eid) in retyped and not core.is_mappable_element(doc, el):
                 continue
             cat = common.eid_int(el.Category.Id)
             target = self.target_for(state, el, cat)
@@ -339,7 +411,10 @@ class Watcher(object):
                 continue
             try:
                 param.Set(target)
-                state.moved.append((cat, target))
+                if common.eid_int(eid) in retyped:
+                    state.retyped.append((common.eid_int(eid), current, target))
+                else:
+                    state.moved.append((cat, target))
             except Exception:
                 state.blocked.append((cat, target, ''))
 
@@ -349,6 +424,7 @@ class Watcher(object):
     def on_doc_changed(self, sender, args):
         if not self.alive():
             return
+        self.change_count += 1
         try:
             self._doc_changed(args)
         except Exception:
@@ -369,6 +445,7 @@ class Watcher(object):
 
         moved, state.moved = state.moved, []
         blocked, state.blocked = state.blocked, []
+        retyped, state.retyped = state.retyped, []
 
         added_ids = list(args.GetAddedElementIds())[:MAX_SCAN]
         added_set = set(common.eid_int(i) for i in added_ids)
@@ -390,7 +467,8 @@ class Watcher(object):
             target = self.target_for(state, el, cat)
             if target is not None:
                 placed_targets.add(target)
-            elif cat not in state.never and cat not in state.notified_cats:
+            elif (cat not in state.never and cat not in state.notified_cats
+                  and cat not in state.filter_cats):
                 unmapped.setdefault(cat, (el.Category.Name, ws))
             status = store.ws_status(state.claims, ws, state.me)
             if status[0] == store.STATUS_OTHERS:
@@ -412,13 +490,20 @@ class Watcher(object):
                 counts[target] = counts.get(target, 0) + 1
             for target, n in counts.items():
                 log.append({'t': common.now_iso(), 'kind': 'moved',
-                            'text': '{} element(s) put on {}'.format(n, self.ws_name(state, target)),
+                            'text': '{} element{} put on {}'.format(
+                                n, '' if n == 1 else 's', self.ws_name(state, target)),
                             'model': doc.Title})
 
+        if retyped:
+            notice = self._retyped_notice(doc, state, retyped)
+            self.ui_queue.append(notice)
+            log.append({'t': common.now_iso(), 'kind': 'moved', 'text': notice.body,
+                        'model': doc.Title})
+
         for cat, target, owner in blocked[:3]:
-            text = 'Workset "{}" is owned by {}. The new element stayed on your active workset.'.format(
+            text = u'"{}" is checked out by {}. The element stayed on your active workset.'.format(
                 self.ws_name(state, target), owner or 'another user')
-            self.ui_queue.append(Notice('Could not move the element', text, KIND_WARN,
+            self.ui_queue.append(Notice('Element not moved', text, KIND_WARN,
                                         key='blocked-{}'.format(target)))
             log.append({'t': common.now_iso(), 'kind': 'blocked', 'text': text, 'model': doc.Title})
 
@@ -495,12 +580,12 @@ class Watcher(object):
                 self._disable_nudge()
 
         return Notice(
-            'Switch your active workset to "{}"?'.format(name),
-            'You placed {} elements in a row that went to "{}". Switching makes '
-            'the next ones land there directly.'.format(state.streak_count, name),
+            u'Switch to "{}"?'.format(name),
+            u'Your last {} elements went there. Switching puts the next ones there directly.'.format(
+                state.streak_count),
             KIND_INFO,
-            buttons=[('Switch', switch, True), ('Cancel', cancel, False)],
-            check_text="Don't suggest this again",
+            buttons=[('Switch', switch, True), ('Not now', cancel, False)],
+            check_text="Don't suggest again",
             key='nudge-{}'.format(target), seconds=max(8, self.settings.get('notice_seconds', 5)))
 
     def _unmapped_notice(self, doc, state, cat, cat_name, ws, from_family, family_name=''):
@@ -514,16 +599,14 @@ class Watcher(object):
             self.queue_api(lambda uiapp: self._save_never(uiapp, key, cat))
 
         if from_family:
-            title = 'Loaded family "{}" has no workset mapping'.format(family_name)
-            body = 'Category "{}" is not mapped. Map it to your active workset "{}"?'.format(cat_name, ws_name)
-            label = 'Map to "{}"'.format(ws_name)
+            title = u'No workset for family "{}"'.format(family_name)
+            body = u'No filter covers {}. Assign it to your active workset "{}"?'.format(cat_name, ws_name)
         else:
-            title = 'First "{}" placed, no workset mapped'.format(cat_name)
-            body = 'It went on "{}". Use that workset for this category from now on?'.format(ws_name)
-            label = 'Map to "{}"'.format(ws_name)
+            title = u'No workset for {}'.format(cat_name)
+            body = u'No filter covers it, so it went on "{}". Assign {} there from now on?'.format(
+                ws_name, cat_name)
         return Notice(title, body, KIND_WARN,
-                      buttons=[(label, map_here, True), ('Never map', never, False),
-                               ('Later', lambda c: None, False)],
+                      buttons=[('Assign', map_here, True), ('Never ask', never, False)],
                       key='unmapped-{}'.format(cat), seconds=max(10, self.settings.get('notice_seconds', 5)))
 
     def _others_notice(self, doc, state, ws, status, n_add, n_edit, switched=False):
@@ -536,28 +619,221 @@ class Watcher(object):
             buttons.append(('Switch back', lambda c: self.queue_api(
                 lambda uiapp: self._switch_active(uiapp, key, prev)), True))
         if status[2]:
-            buttons.append(('I work here too', lambda c: self.queue_api(
+            buttons.append(('Join', lambda c: self.queue_api(
                 lambda uiapp: self._save_claim(uiapp, key, ws, store.CLAIM_SHARED)), not buttons))
 
         def mute(checked):
             state.muted_ws.add(ws)
-        buttons.append(('Ignore', mute, False))
+        buttons.append(('Mute', mute, False))
 
         if switched:
-            title = 'You are on {}\'s workset "{}"'.format(owners, name)
-            body = 'Your active workset now belongs to {}.'.format(owners)
+            title = u'Active workset belongs to {}'.format(owners)
+            body = u'"{}" is claimed by {}.'.format(name, owners)
         else:
             parts = []
             if n_add:
-                parts.append('placed {}'.format(n_add))
+                parts.append('placed {}'.format(_n(n_add, 'element')))
             if n_edit:
-                parts.append('changed {}'.format(n_edit))
-            title = 'You are working on {}\'s workset'.format(owners)
-            body = 'You {} element(s) on "{}".'.format(' and '.join(parts), name)
+                parts.append('changed {}'.format(_n(n_edit, 'element')))
+            title = u'Working on {}\'s workset'.format(owners)
+            body = u'You {} on "{}".'.format(' and '.join(parts), name)
         if status[2]:
-            body += ' It is shared, so you can join it.'
+            body += u' It is shared: Join to work there too.'
         return Notice(title, body, KIND_WARN, buttons=buttons,
                       key='others-{}-{}'.format(ws, 'switch' if switched else 'work'))
+
+    # ------------------------------------------------------------------
+    # elements on the wrong workset (after open / sync)
+    # ------------------------------------------------------------------
+    def _audit_notice(self, doc, state):
+        """The after-open / after-sync notice. False when nothing is wrong."""
+        found = audit.scan(doc, state.filters, audit.merge_approvals(state.records))
+        bad = found.bad()
+        if not bad:
+            return False
+        key = state.key
+        by_ws = {}
+        for item in bad:
+            by_ws[item.ws] = by_ws.get(item.ws, 0) + 1
+        parts = [u'{} on "{}"'.format(n, self.ws_name(state, ws))
+                 for ws, n in sorted(by_ws.items(), key=lambda kv: -kv[1])[:3]]
+        body = u'Their filters send them elsewhere: {}{}.'.format(
+            ', '.join(parts), ' and more' if len(by_ws) > 3 else '')
+        pairs = [(i.eid, i.target) for i in bad if i.movable]
+        approve = dict((i.eid, i.ws) for i in bad)
+        details = self._audit_details(doc, state, bad)
+
+        def transfer(checked):
+            self.queue_api(lambda uiapp: self._transfer(uiapp, key, pairs))
+
+        def show_one(eid):
+            import imm_ws_view as wsview
+            self.queue_api(lambda uiapp: wsview.show_elements(uiapp, [eid]))
+
+        def move_one(eid, done):
+            target = dict(pairs).get(eid)
+
+            def work(uiapp):
+                d = self._doc_by_key(uiapp, key)
+                moved = 0
+                if d is not None and target is not None:
+                    moved, failed = audit.move(d, [(eid, target)], 'Transfer to filter workset')
+                if moved:
+                    # Transfer (all) leaves it out; it is not wrong any more
+                    pairs[:] = [pr for pr in pairs if pr[0] != eid]
+                    approve.pop(eid, None)
+                done(bool(moved))
+            self.queue_api(work)
+
+        def review(checked):
+            # the Review page on all worksets: every wrong element at once
+            import imm_ws_review
+            self.queue_api(lambda uiapp: self.open_manager(4, imm_ws_review.ALL_WS))
+
+        def never(checked):
+            self.queue_api(lambda uiapp: self._approve_all(uiapp, key, approve))
+
+        self.notifier.show(Notice(
+            u'{} on the wrong workset'.format(_n(len(bad), 'element')), body, KIND_WARN,
+            buttons=[('Transfer', transfer, True), ('Review', review, False),
+                     ('Approve all', never, False)],
+            key='audit-{}'.format(key), seconds=max(20, self.settings.get('notice_seconds', 5)),
+            details=details, on_show=show_one, on_move=move_one,
+            retitle=lambda left: u'{} on the wrong workset'.format(_n(left, 'element'))))
+        return True
+
+    def check_now(self):
+        """The Check button (an API context): look for elements on the wrong
+        workset, like after a sync, and say so when there are none."""
+        uidoc = self.uiapp.ActiveUIDocument
+        doc = uidoc.Document if uidoc is not None else None
+        state = self.refresh_doc(doc) if doc is not None else None
+        if state is None:
+            self.notifier.show(Notice('Nothing to check', 'Open a workshared model first.',
+                                      KIND_INFO, key='check-none', seconds=5))
+            return
+        if not state.filters:
+            self.notifier.show(Notice('Nothing to check',
+                                      'This model has no workset filters yet. Add them in the Manager.',
+                                      KIND_INFO, key='check-none', seconds=5))
+            return
+        # Check twice: show it again, fresh
+        key = 'audit-{}'.format(state.key)
+        self.notifier.recent.pop(key, None)
+        current = self.notifier.current
+        if current is not None and current['notice'].key == key:
+            self.notifier._close(current)
+        if not self._audit_notice(doc, state):
+            self.notifier.show(Notice('All elements are on their workset',
+                                      u'Checked against the workset filters of {}.'.format(doc.Title),
+                                      KIND_SUCCESS, key='check-ok', seconds=5))
+
+    def _retyped_notice(self, doc, state, retyped):
+        """Elements given a type that belongs on another workset were moved."""
+        import imm_ws_review
+        targets = set(t for e, f, t in retyped)
+        if len(retyped) == 1:
+            eid, src, dst = retyped[0]
+            el = doc.GetElement(common.make_eid(eid))
+            label = imm_ws_review._label(doc, el, {}) if el is not None else u'The element'
+            title = u'Moved to {}'.format(self.ws_name(state, dst))
+            body = u'{} has a new type, which belongs on {}. It was on {}.'.format(
+                label, self.ws_name(state, dst), self.ws_name(state, src))
+        else:
+            title = u'{} moved'.format(_n(len(retyped), 'element'))
+            where = (self.ws_name(state, list(targets)[0]) if len(targets) == 1
+                     else u'{} worksets'.format(len(targets)))
+            body = u'Their new types belong on {}.'.format(where)
+        return Notice(title, body, KIND_INFO, key='retyped-{}'.format(time.time()))
+
+    def _audit_details(self, doc, state, bad):
+        """A notice line per wrong element, by workset then name."""
+        import imm_ws_review
+        cache = {}
+        out = []
+        for item in bad:
+            el = doc.GetElement(common.make_eid(item.eid))
+            if el is None:
+                continue
+            cat = el.Category.Name if el.Category is not None else u''
+            label = imm_ws_review._label(doc, el, cache)
+            out.append(Detail(item.eid, u'{}  \u00b7  {}'.format(cat, label) if cat else label,
+                              self.ws_name(state, item.ws), self.ws_name(state, item.target),
+                              None if item.movable else u'Checked out by someone else.'))
+        out.sort(key=lambda d: (d.src.lower(), d.label.lower(), d.eid))
+        return out
+
+    def _transfer(self, uiapp, key, pairs):
+        doc = self._doc_by_key(uiapp, key)
+        if doc is None or not pairs:
+            return
+        moved, failed = audit.move(doc, pairs, 'Transfer to filter worksets')
+        text = u'{} moved to their target workset.'.format(_n(moved, 'element'))
+        if failed:
+            text += u' {} could not move: in a group, checked out by someone else, or pinned.'.format(
+                _n(failed, 'element'))
+        self.notifier.show(Notice('Transferred', text, KIND_SUCCESS if not failed else KIND_WARN,
+                                  key='transferred', seconds=5))
+        self.activity_buffer.append({'t': common.now_iso(), 'kind': 'moved', 'text': text,
+                                     'model': doc.Title})
+
+    def _approve_all(self, uiapp, key, approve):
+        doc = self._doc_by_key(uiapp, key)
+        if doc is None or not approve:
+            return
+        audit.write_approvals(doc, common.username(doc), approve)
+        self.refresh_doc(doc)
+        self.notifier.show(Notice(u'{} approved'.format(_n(len(approve), 'element')),
+                                  'They stay where they are. Sync to share it with the team.',
+                                  KIND_SUCCESS, seconds=5))
+
+    # ------------------------------------------------------------------
+    # the Workset Manager (modeless, lives in this persistent engine)
+    # ------------------------------------------------------------------
+    def open_manager(self, start_tab, review_ws=-1):
+        """Called through the AppDomain from the Manager and Review buttons,
+        and from the notices (an API context). start_tab 4 is the Review
+        page, on review_ws (-1: the workset that needs it most)."""
+        start_tab = max(0, int(start_tab or 0))
+        review_ws = None if review_ws is None or int(review_ws) == -1 else int(review_ws)
+        uiapp = self.uiapp
+        if uiapp.ActiveUIDocument is None:
+            return
+        doc = uiapp.ActiveUIDocument.Document
+        if self.manager is not None:
+            try:
+                if self.manager.doc_key == common.doc_key(doc) or self.manager.dirty \
+                        or getattr(self.manager, 'cat_pending', None):
+                    # one Manager at a time; it keeps unsaved filter edits
+                    from System.Windows import WindowState
+                    if self.manager.WindowState == WindowState.Minimized:
+                        self.manager.WindowState = WindowState.Normal
+                    self.manager.Activate()
+                    if self.manager.doc_key != common.doc_key(doc):
+                        self.manager.bar(u'Still open for "{}" with unsaved changes. Save or close '
+                                         u'it to manage this model.'.format(self.manager.doc.Title))
+                    elif start_tab == 4:
+                        self.manager.show_review(review_ws)
+                    return
+                self.manager.allow_close = True
+                self.manager.Close()
+            except Exception:
+                pass
+            self.manager = None
+        import imm_ws_theme
+        import imm_ws_apply
+        import imm_ws_review
+        import imm_ws_bycat
+        import imm_ws_filters_ui
+        import imm_ws_manager
+        for module in (imm_ws_theme, imm_ws_apply, imm_ws_review, imm_ws_bycat,
+                       imm_ws_filters_ui, imm_ws_manager):
+            try:
+                reload(module)          # an updated Manager shows without restarting Revit
+            except Exception:
+                pass
+        self.manager = imm_ws_manager.ManagerWindow(uiapp, start_tab, watcher=self, review_ws=review_ws)
+        self.manager.Show()
 
     def _disable_nudge(self):
         settings = common.load_settings()
@@ -583,7 +859,7 @@ class Watcher(object):
             try:
                 func(uiapp)
             except Exception as ex:
-                self.notifier.show(Notice('IMM Worksets', str(ex), KIND_WARN))
+                self.notifier.show(Notice('Action failed', str(ex), KIND_DANGER))
                 _log('action: ' + traceback.format_exc())
 
     def _doc_by_key(self, uiapp, key):
@@ -604,8 +880,8 @@ class Watcher(object):
         if ws is None:
             return
         if core.owned_by_other(ws, state.me):
-            self.notifier.show(Notice('Cannot switch workset',
-                                      '"{}" is owned by {}.'.format(ws.Name, ws.Owner), KIND_WARN))
+            self.notifier.show(Notice('Workset not switched',
+                                      u'"{}" is checked out by {}.'.format(ws.Name, ws.Owner), KIND_WARN))
             return
         core.set_active(doc, ws_id)
         state.streak_ws, state.streak_count = None, 0
@@ -629,13 +905,44 @@ class Watcher(object):
         return self.refresh_doc(doc)
 
     def _save_mapping(self, uiapp, key, cat, ws):
+        """From a notice: send this category to the workset, as its category
+        filter (made if it has none, or given the workset)."""
+        doc = self._doc_by_key(uiapp, key)
+        merged = wsf.merge_filters(store.read_all(doc)) if doc is not None else []
+        cat_name = ''
+        try:
+            from Autodesk.Revit.DB import Category
+            cat_name = Category.GetCategory(doc, common.make_eid(cat)).Name
+        except Exception:
+            cat_name = 'Category {}'.format(cat)
+
         def change(record):
-            record['mapping'][str(cat)] = int(ws)
             if str(cat) in record['never']:
                 record['never'].remove(str(cat))
-        state = self._edit_my_record(uiapp, key, 'Map category', change)
+            me = record.get('user') or ''
+            mine = record.setdefault('filters', [])
+            hit = [f for f in merged if f.get('auto') == int(cat)]
+            if hit:
+                f = dict(hit[0])
+                f['ws'] = int(ws)
+                f['mod'] = common.now_iso()
+                f['by'] = me
+                mine[:] = [g for g in mine if g.get('id') != f['id']] + [f]
+            else:
+                pos = max([g.get('pos', 0.0) for g in merged] or [-1.0]) + 1
+                names = set((g.get('name') or '').lower() for g in merged)
+                name = cat_name
+                n = 1
+                while name.lower() in names:
+                    name = u'{} ({})'.format(cat_name, n)
+                    n += 1
+                mine.append(wsf.category_filter(name, cat, ws, me, pos))
+                seen = set(record.get('auto_seen') or [])
+                seen.add(str(cat))
+                record['auto_seen'] = sorted(seen)
+        state = self._edit_my_record(uiapp, key, 'Add workset filter', change)
         if state is not None:
-            self.notifier.show(Notice('Mapping saved', 'Sync to share it with the team.',
+            self.notifier.show(Notice('Workset filter saved', 'Sync to share it with the team.',
                                       KIND_SUCCESS, seconds=3))
 
     def _save_never(self, uiapp, key, cat):
@@ -687,8 +994,40 @@ class Watcher(object):
         except Exception:
             _log('idling: ' + traceback.format_exc())
 
+    # pyRevit's loader puts the Live Watcher's default (green) icon back after
+    # start-up and on theme changes. A UI timer sets the real one a few times
+    # over the next seconds; a ribbon icon needs no API context.
+    def _start_icon_timer(self):
+        try:
+            from System import TimeSpan
+            from System.Windows.Threading import DispatcherTimer
+            if self.icon_timer is None:
+                self.icon_timer = DispatcherTimer()
+                self.icon_timer.Interval = TimeSpan.FromSeconds(1.5)
+                self.icon_timer.Tick += self._icon_tick
+            self.icon_ticks = 0
+            self.icon_timer.Start()
+        except Exception:
+            _log('icon timer: ' + traceback.format_exc())
+
+    def _icon_tick(self, sender, args):
+        if not self.idle_seen:
+            return          # Revit is still starting: count from the first idle
+        self.icon_ticks += 1
+        if self.icon_ticks >= 4 or not self.alive():
+            sender.Stop()
+        if self.alive():
+            try:
+                common.sync_live_icon()
+            except Exception:
+                pass
+
+    def on_theme_changed(self, sender, args):
+        self._start_icon_timer()
+
     def _idle(self, uiapp):
         more = False
+        self.idle_seen = True
         # settings / mapping changed by a button
         cfg_ver = common.shared_get('CFG_VER', 0)
         if cfg_ver != self.cfg_ver:
@@ -724,6 +1063,15 @@ class Watcher(object):
             return more
 
         now = time.time()
+        # after open / sync: elements a filter sends to another workset
+        if state.audit_pending and not doc.IsReadOnly:
+            state.audit_pending = False
+            if self.settings.get('audit_notice', True):
+                try:
+                    self._audit_notice(doc, state)
+                except Exception:
+                    _log('audit: ' + traceback.format_exc())
+
         # follow mode: switch once the placing pauses
         if state.pending_switch is not None:
             if now - state.last_add_time >= FOLLOW_DELAY:
@@ -733,8 +1081,8 @@ class Watcher(object):
                     ws = core.workset_by_id(doc, target)
                     if ws is not None and core.owned_by_other(ws, state.me):
                         self.notifier.show(Notice(
-                            'Kept your active workset',
-                            '"{}" is owned by {}.'.format(ws.Name, ws.Owner), KIND_WARN,
+                            'Workset not switched',
+                            u'"{}" is checked out by {}.'.format(ws.Name, ws.Owner), KIND_WARN,
                             key='follow-blocked-{}'.format(target)))
                     elif ws is not None and core.active_workset_id(doc) != target:
                         core.set_active(doc, target)
@@ -779,7 +1127,9 @@ class Watcher(object):
         try:
             doc = args.Document
             if common.eligible(doc):
-                self.refresh_doc(doc, announce=True)
+                state = self.refresh_doc(doc, announce=True)
+                if state is not None:
+                    state.audit_pending = True
         except Exception:
             _log('opened: ' + traceback.format_exc())
 
@@ -791,6 +1141,11 @@ class Watcher(object):
             key = common.doc_key(doc)
             if key in self.docs:
                 del self.docs[key]
+            # the Manager of a model that closes goes with it
+            if self.manager is not None and getattr(self.manager, 'doc_key', None) == key:
+                self.manager.allow_close = True
+                self.manager.Close()
+                self.manager = None
             if self.updater is not None:
                 UpdaterRegistry.RemoveDocumentTriggers(self.updater.GetUpdaterId(), doc)
         except Exception:
@@ -799,11 +1154,14 @@ class Watcher(object):
     def on_synced(self, sender, args):
         if not self.alive():
             return
+        self.change_count += 1      # teammates' changes came in
         try:
             doc = args.Document
             common.shared_set('LAST_SYNC', common.now_iso())
             if common.eligible(doc):
-                self.refresh_doc(doc, announce=True)
+                state = self.refresh_doc(doc, announce=True)
+                if state is not None:
+                    state.audit_pending = True
         except Exception:
             _log('synced: ' + traceback.format_exc())
 
@@ -822,7 +1180,8 @@ class Watcher(object):
             if category is None:
                 return
             cat = common.eid_int(category.Id)
-            if cat in state.mapping or cat in state.never or cat in state.notified_cats:
+            if (cat in state.mapping or cat in state.filter_cats or cat in state.never
+                    or cat in state.notified_cats):
                 return
             infos = core.mappable_categories(doc)
             if str(cat) not in infos:
@@ -896,11 +1255,11 @@ class Watcher(object):
             for (user, ws), n in sorted(work.items())[:4]:
                 self.ui_queue.append(Notice(
                     '{} worked on your workset'.format(user),
-                    '{} element(s) on "{}" since your last sync.'.format(n, self.ws_name(state, ws)),
+                    '{} on "{}" since your last sync.'.format(_n(n, 'element'), self.ws_name(state, ws)),
                     KIND_WARN, key='owner-{}-{}'.format(user, ws)))
                 self.activity_buffer.append({
                     't': common.now_iso(), 'kind': 'others',
-                    'text': '{} worked on {} element(s) of "{}"'.format(user, n, self.ws_name(state, ws)),
+                    'text': '{} worked on {} of "{}"'.format(user, _n(n, 'element'), self.ws_name(state, ws)),
                     'model': doc.Title})
             for user, ws in joined[:4]:
                 self.ui_queue.append(Notice(
@@ -918,15 +1277,14 @@ class Watcher(object):
                 for c in new_adopted:
                     users.update(state.sources[c][1])
                 self.ui_queue.append(Notice(
-                    '{} mapping(s) adopted'.format(len(new_adopted)),
+                    '{} adopted'.format(_n(len(new_adopted), 'mapping')),
                     'From {}. Categories you had not mapped now follow theirs.'.format(
                         ', '.join(sorted(users))), KIND_INFO, key='adopted'))
             fresh = [c for c in new_conflicts if c not in old_conflicts]
             if fresh:
                 self.ui_queue.append(Notice(
-                    '{} mapping conflict(s)'.format(len(fresh)),
-                    'Someone maps these categories to a different workset than you. '
-                    'Open Workset Manager > Mapping to keep yours or use theirs.',
+                    '{}'.format(_n(len(fresh), 'category conflict')),
+                    'A teammate sends them to another workset. Resolve them on the Workset filters page.',
                     KIND_WARN, key='conflicts'))
 
 

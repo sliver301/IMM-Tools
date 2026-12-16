@@ -54,3 +54,18 @@ except Exception:
         imm_sbhistory.shared_set('ERROR', traceback.format_exc())
     except Exception:
         pass
+
+try:
+    # 4. Right-click menu items (Revit 2025+): "IMM Box View" on a viewport
+    #    or on a view in the Project Browser. Status kept in the AppDomain
+    #    under IMM_CTXMENU_STATUS. Does nothing on Revit 2024.
+    import imm_contextmenu
+    from System import AppDomain as _AD
+    _AD.CurrentDomain.SetData('IMM_CTXMENU_STATUS', imm_contextmenu.start(__revit__))
+except Exception:
+    import traceback
+    try:
+        from System import AppDomain as _AD
+        _AD.CurrentDomain.SetData('IMM_CTXMENU_STATUS', traceback.format_exc())
+    except Exception:
+        pass

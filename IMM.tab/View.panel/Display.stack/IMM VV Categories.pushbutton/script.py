@@ -73,18 +73,35 @@ def _ext(name):
 
 
 def _group_rank(group):
-    """Order of the sections: model categories, annotations, Revit links, CAD files, IFC, anything else."""
+    """Order in the list: model categories, annotations, links (.rvt then .ifc), CAD files, anything else."""
     if group == '':
         return (0, '')
     if group == ANNO:
         return (1, '')
     if group == 'rvt':
         return (2, '')
-    if group in CAD_EXTS:
-        return (3, group)
     if group == 'ifc':
-        return (4, '')
+        return (3, '')
+    if group in CAD_EXTS:
+        return (4, group)
     return (5, group)
+
+
+# Sections: each has a tab (when the list is long) and an "all on/off" check box.
+SECTION_TITLES = {'model': 'Model', 'anno': 'Annotations', 'links': 'Links', 'cad': 'CAD', 'other': 'Other'}
+TAB_LIMIT = 16  # more rows than this (and more than one section) switches to tabs
+
+
+def _section(group):
+    if group == '':
+        return 'model'
+    if group == ANNO:
+        return 'anno'
+    if group in ('rvt', 'ifc'):
+        return 'links'
+    if group in CAD_EXTS:
+        return 'cad'
+    return 'other'
 
 
 # --------------------------------------------------------------------- entries
@@ -287,6 +304,31 @@ def save_cache(keys):
         pass
 
 
+# -------------------------------------------------------------- restore point
+# One restore point per view, kept while Revit is open. It is saved automatically just
+# before the first change, survives closing the list, and only moves when you press Keep.
+RESTORE_KEY = 'IMM_VV_CAT_RESTORE'
+ANNO_FLAG = '__annotations_off__'
+
+
+def load_restore_point():
+    try:
+        raw = _domain_get(RESTORE_KEY)
+        return json.loads(raw).get(CACHE_ID) if raw else None
+    except Exception:
+        return None
+
+
+def save_restore_point(point):
+    try:
+        raw = _domain_get(RESTORE_KEY)
+        data = json.loads(raw) if raw else {}
+        data[CACHE_ID] = point
+        _domain_set(RESTORE_KEY, json.dumps(data))
+    except Exception:
+        pass
+
+
 # --------------------------------------------------------------------- window
 def safe(fn):
     """A WPF event handler must never raise inside Revit: swallow everything."""
@@ -306,6 +348,10 @@ class CategoriesWindow(forms.WPFWindow):
         self.busy = False
         self.closing = False
         self.rows = []  # (entry, checkbox)
+        self.headers = {}  # section -> "all on/off" check box
+        self.tab = None
+        self.original = {}  # entry key -> visible when the list opened (the automatic restore point)
+        self.anno_off_at_open = _annotations_off(target)
         for e in entries:
             self._add_row(e)
         self._layout()
@@ -313,14 +359,17 @@ class CategoriesWindow(forms.WPFWindow):
         g = System.Drawing.Graphics.FromHwnd(System.IntPtr.Zero)
         self.scale = g.DpiX / 96.0
         g.Dispose()
-        self.Left = max(0, CLICK_POS.X / self.scale - 24)
-        self.Top = CLICK_POS.Y / self.scale + 6
+        self._place()
+        self._update_restore_button()
         self.ticks = 0
         self.timer = System.Windows.Threading.DispatcherTimer()
         self.timer.Interval = System.TimeSpan.FromMilliseconds(100)
         self.timer.Tick += self.timer_tick
         self.timer.Start()
         self.KeyDown += self.key_down
+        # Click-drag across rows: every row passed over takes the first row's new state.
+        self.drag = None  # (new state, [rows painted so far])
+        self.PreviewMouseLeftButtonUp += self.mouse_up
         self.refresh_timer = System.Windows.Threading.DispatcherTimer()
         self.refresh_timer.Interval = System.TimeSpan.FromMilliseconds(150)
         self.refresh_timer.Tick += self.refresh_tick
@@ -329,6 +378,25 @@ class CategoriesWindow(forms.WPFWindow):
         # this script's names when it ends, and a late tick would then run
         # outside Revit's API context (or crash Revit).
         self.Closed += self.on_closed
+
+    def _place(self):
+        """Open at the click, but always inside the screen's working area (above the taskbar)."""
+        s = self.scale
+        try:
+            wa = System.Windows.Forms.Screen.FromPoint(CLICK_POS).WorkingArea
+            left, top, right, bottom = wa.Left / s, wa.Top / s, wa.Right / s, wa.Bottom / s
+        except Exception:
+            left, top = 0, 0
+            right = System.Windows.SystemParameters.WorkArea.Right
+            bottom = System.Windows.SystemParameters.WorkArea.Bottom
+        if self.Height > bottom - top:
+            self.Height = bottom - top
+        if self.Width > right - left:
+            self.Width = right - left
+        x = CLICK_POS.X / s - 24
+        y = CLICK_POS.Y / s + 6
+        self.Left = min(max(x, left), right - self.Width)
+        self.Top = min(max(y, top), bottom - self.Height)
 
     def _stop_timers(self):
         for timer in (self.timer, self.refresh_timer):
@@ -348,32 +416,105 @@ class CategoriesWindow(forms.WPFWindow):
             cb.IsChecked = entry.is_visible(self.target)
         except Exception:
             cb.IsChecked = True
-        cb.Click += self.box_clicked
+        self.original.setdefault(entry.key, bool(cb.IsChecked))
+        cb.Click += self.box_clicked  # keyboard (Space); mouse clicks go through row_down
+        cb.PreviewMouseLeftButtonDown += self.row_down
+        cb.MouseEnter += self.row_enter
         self.rows.append((entry, cb))
 
     def _layout(self):
-        """Fill the list, with a separator line between sections."""
+        """Fill the list: one section after another, each with an "all on/off" check box,
+        or tabs per section when the list is long. Searching looks through every section."""
         self.rows.sort(key=lambda r: (_group_rank(r[0].group), r[0].label.lower()))
         self.CatPanel.Children.Clear()
+        self.headers = {}
         text = (self.SearchBox.Text or '').lower()
-        last = None
+        sections = []
+        for entry, _ in self.rows:
+            sec = _section(entry.group)
+            if sec not in sections:
+                sections.append(sec)
+        use_tabs = len(sections) > 1 and len(self.rows) > TAB_LIMIT
+        if use_tabs and self.tab not in sections:
+            self.tab = sections[0]
+        self._build_tabs(sections if use_tabs and not text else [])
+        last_sec = last_group = None
         for entry, cb in self.rows:
-            show = text in entry.label.lower()
+            sec = _section(entry.group)
+            show = text in entry.label.lower() and (not use_tabs or bool(text) or sec == self.tab)
             cb.Visibility = Visibility.Visible if show else Visibility.Collapsed
             if show:
-                if last is not None and entry.group != last:
-                    sep = System.Windows.Controls.Separator()
-                    sep.Margin = System.Windows.Thickness(0, 5, 0, 5)
-                    self.CatPanel.Children.Add(sep)
-                if entry.group == ANNO and last != ANNO:
-                    head = System.Windows.Controls.TextBlock()
-                    head.Text = 'Annotations'
-                    head.FontWeight = System.Windows.FontWeights.SemiBold
-                    head.Foreground = System.Windows.Media.Brushes.Gray
-                    head.Margin = System.Windows.Thickness(0, 0, 0, 3)
-                    self.CatPanel.Children.Add(head)
-                last = entry.group
+                if sec != last_sec:
+                    if last_sec is not None:
+                        self._add_separator()
+                    self._add_header(sec)
+                elif entry.group != last_group:
+                    self._add_separator()
+                last_sec, last_group = sec, entry.group
             self.CatPanel.Children.Add(cb)
+        self._refresh_headers()
+
+    def _add_separator(self):
+        sep = System.Windows.Controls.Separator()
+        sep.Margin = System.Windows.Thickness(0, 5, 0, 5)
+        self.CatPanel.Children.Add(sep)
+
+    def _add_header(self, sec):
+        head = CheckBox()
+        head.Content = 'All ' + SECTION_TITLES[sec]
+        head.Tag = sec
+        head.FontWeight = System.Windows.FontWeights.SemiBold
+        head.Foreground = System.Windows.Media.Brushes.DimGray
+        head.Margin = System.Windows.Thickness(0, 2, 0, 4)
+        head.ToolTip = 'Show or hide everything in this section.'
+        head.Click += self.header_clicked
+        self.headers[sec] = head
+        self.CatPanel.Children.Add(head)
+
+    def _build_tabs(self, sections):
+        self.TabBar.Children.Clear()
+        if not sections:
+            self.TabBar.Visibility = Visibility.Collapsed
+            return
+        self.TabBar.Visibility = Visibility.Visible
+        style = self.FindResource('Flat')
+        for sec in sections:
+            btn = System.Windows.Controls.Button()
+            btn.Content = SECTION_TITLES[sec]
+            btn.Tag = sec
+            btn.Style = style
+            if sec == self.tab:
+                btn.FontWeight = System.Windows.FontWeights.Bold
+                btn.Foreground = System.Windows.Media.Brushes.Black
+            btn.ToolTip = 'Show only this section.'
+            btn.Click += self.tab_clicked
+            self.TabBar.Children.Add(btn)
+
+    def _refresh_headers(self):
+        """Ticked when the whole section is visible, empty when all hidden, a dash when mixed."""
+        for sec, head in self.headers.items():
+            states = set(bool(cb.IsChecked) for e, cb in self.rows
+                         if _section(e.group) == sec and cb.Visibility == Visibility.Visible)
+            if states == set([True]):
+                head.IsChecked = True
+            elif states == set([False]):
+                head.IsChecked = False
+            else:
+                head.IsChecked = None
+
+    @safe
+    def tab_clicked(self, sender, args):
+        self.tab = sender.Tag
+        self._layout()
+
+    @safe
+    def header_clicked(self, sender, args):
+        sec = sender.Tag
+        on = bool(sender.IsChecked)
+        rows = [(e, cb) for e, cb in self._shown_rows() if _section(e.group) == sec]
+        for _, cb in rows:
+            cb.IsChecked = on
+        self._apply(rows)
 
     @safe
     def refresh_tick(self, sender, args):
@@ -397,6 +538,11 @@ class CategoriesWindow(forms.WPFWindow):
     def timer_tick(self, sender, args):
         """Close when the mouse is pressed anywhere outside the card."""
         self.ticks += 1
+        if self.drag is not None:
+            # Dragging (maybe outside the card): never close; finish once the button is up.
+            if int(System.Windows.Forms.Control.MouseButtons) == 0:
+                self._finish_drag()
+            return
         if self.busy or self.closing or self.ticks < 4:
             return
         if int(System.Windows.Forms.Control.MouseButtons) == 0:
@@ -432,7 +578,15 @@ class CategoriesWindow(forms.WPFWindow):
     def _shown_rows(self):
         return [(e, cb) for e, cb in self.rows if cb.Visibility == Visibility.Visible]
 
-    def _apply(self, rows):
+    def _update_restore_button(self):
+        self.RestoreBtn.IsEnabled = load_restore_point() is not None
+
+    def _apply(self, rows, record=True):
+        if record and load_restore_point() is None:
+            # First change in this view: remember how it looked just before.
+            point = dict(self.original)
+            point[ANNO_FLAG] = self.anno_off_at_open
+            save_restore_point(point)
         self.busy = True
         try:
             with revit.Transaction('IMM VV Categories'):
@@ -445,6 +599,49 @@ class CategoriesWindow(forms.WPFWindow):
         except Exception:
             pass
         self.busy = False
+        try:
+            self._refresh_headers()
+            self.KeepBtn.Content = 'Keep'
+            self._update_restore_button()
+        except Exception:
+            pass
+
+    def _row_of(self, cb):
+        for row in self.rows:
+            if row[1] is cb:
+                return row
+        return None
+
+    @safe
+    def row_down(self, sender, args):
+        args.Handled = True  # we toggle ourselves, so the normal click does not fire too
+        row = self._row_of(sender)
+        if row is None:
+            return
+        state = not bool(sender.IsChecked)
+        sender.IsChecked = state
+        self.drag = (state, [row])
+
+    @safe
+    def row_enter(self, sender, args):
+        if self.drag is None or args.LeftButton != System.Windows.Input.MouseButtonState.Pressed:
+            return
+        state, rows = self.drag
+        row = self._row_of(sender)
+        if row is not None and not any(r[1] is sender for r in rows):
+            sender.IsChecked = state
+            rows.append(row)
+
+    @safe
+    def mouse_up(self, sender, args):
+        self._finish_drag()
+
+    def _finish_drag(self):
+        if self.drag is None:
+            return
+        state, rows = self.drag
+        self.drag = None
+        self._apply(rows)
 
     @safe
     def box_clicked(self, sender, args):
@@ -469,6 +666,37 @@ class CategoriesWindow(forms.WPFWindow):
         for _, cb in rows:
             cb.IsChecked = False
         self._apply(rows)
+
+    @safe
+    def restore_clicked(self, sender, args):
+        """Go back to the restore point (all tabs, ignoring the search). The point stays."""
+        point = load_restore_point()
+        if point is None:
+            return
+        changed = []
+        for entry, cb in self.rows:
+            was = point.get(entry.key)
+            if was is not None and bool(cb.IsChecked) != was:
+                cb.IsChecked = was
+                changed.append((entry, cb))
+        if changed:
+            self._apply(changed, record=False)
+        if point.get(ANNO_FLAG) and not _annotations_off(self.target):
+            try:
+                with revit.Transaction('IMM VV Categories (restore)'):
+                    self.target.AreAnnotationCategoriesHidden = True
+                uidoc.RefreshActiveView()
+            except Exception:
+                pass
+
+    @safe
+    def keep_clicked(self, sender, args):
+        """Make the current look the new restore point."""
+        point = dict((entry.key, bool(cb.IsChecked)) for entry, cb in self.rows)
+        point[ANNO_FLAG] = _annotations_off(self.target)
+        save_restore_point(point)
+        self.KeepBtn.Content = u'Kept \u2713'
+        self._update_restore_button()
 
     @safe
     def select_invert(self, sender, args):

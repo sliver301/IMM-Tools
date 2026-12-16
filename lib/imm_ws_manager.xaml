@@ -1,372 +1,12 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="IMM Workset Manager"
-        Width="1100" Height="720" MinWidth="940" MinHeight="580"
+        Width="1320" Height="780" MinWidth="1120" MinHeight="600"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="False"
         FontFamily="Segoe UI" FontSize="12.5"
         Background="{DynamicResource Bg}" Foreground="{DynamicResource Fg}">
   <Window.Resources>
-    <SolidColorBrush x:Key="Bg" Color="#F6F7F9"/>
-    <SolidColorBrush x:Key="Side" Color="#EEF0F3"/>
-    <SolidColorBrush x:Key="Card" Color="#FFFFFF"/>
-    <SolidColorBrush x:Key="Line" Color="#E3E6EA"/>
-    <SolidColorBrush x:Key="Fg" Color="#1F2328"/>
-    <SolidColorBrush x:Key="Fg2" Color="#59636E"/>
-    <SolidColorBrush x:Key="Accent" Color="#2F6FEB"/>
-    <SolidColorBrush x:Key="AccentSoft" Color="#E8F0FE"/>
-    <SolidColorBrush x:Key="Hover" Color="#F0F2F5"/>
-    <SolidColorBrush x:Key="Select" Color="#DCE8FD"/>
-    <SolidColorBrush x:Key="WarnBg" Color="#FFF4E5"/>
-    <SolidColorBrush x:Key="WarnLine" Color="#F59E0B"/>
-    <SolidColorBrush x:Key="WarnFg" Color="#7A3E00"/>
-    <SolidColorBrush x:Key="WarnButton" Color="#E8590C"/>
-    <SolidColorBrush x:Key="Danger" Color="#C62828"/>
-
-    <!-- buttons -->
-    <Style x:Key="Btn" TargetType="Button">
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="Background" Value="{DynamicResource Card}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
-      <Setter Property="Padding" Value="12,6"/>
-      <Setter Property="Margin" Value="0,0,8,8"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="b" Property="Background" Value="{DynamicResource Hover}"/>
-              </Trigger>
-              <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="b" Property="Opacity" Value="0.45"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="BtnPrimary" TargetType="Button" BasedOn="{StaticResource Btn}">
-      <Setter Property="Foreground" Value="White"/>
-      <Setter Property="Background" Value="{DynamicResource Accent}"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="6" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="b" Property="Opacity" Value="0.88"/>
-              </Trigger>
-              <Trigger Property="IsEnabled" Value="False">
-                <Setter TargetName="b" Property="Opacity" Value="0.45"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="BtnWarn" TargetType="Button" BasedOn="{StaticResource BtnPrimary}">
-      <Setter Property="Background" Value="{DynamicResource WarnButton}"/>
-    </Style>
-    <Style x:Key="BtnWide" TargetType="Button" BasedOn="{StaticResource Btn}">
-      <Setter Property="HorizontalAlignment" Value="Stretch"/>
-      <Setter Property="HorizontalContentAlignment" Value="Left"/>
-      <Setter Property="Margin" Value="0,0,0,6"/>
-    </Style>
-
-    <!-- sidebar navigation -->
-    <Style x:Key="Nav" TargetType="RadioButton">
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Margin" Value="0,0,0,4"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="RadioButton">
-            <Border x:Name="b" CornerRadius="8" Padding="10,9" Background="Transparent">
-              <DockPanel>
-                <Border x:Name="mark" DockPanel.Dock="Left" Width="3" CornerRadius="2" Margin="0,1,10,1" Background="Transparent"/>
-                <ContentPresenter VerticalAlignment="Center"/>
-              </DockPanel>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="b" Property="Background" Value="{DynamicResource Hover}"/>
-              </Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="b" Property="Background" Value="{DynamicResource Card}"/>
-                <Setter TargetName="mark" Property="Background" Value="{DynamicResource Accent}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-
-    <!-- text and cards -->
-    <Style x:Key="PageTitle" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="20"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-    </Style>
-    <Style x:Key="Hint" TargetType="TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource Fg2}"/>
-      <Setter Property="TextWrapping" Value="Wrap"/>
-    </Style>
-    <Style x:Key="Section" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="11"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Foreground" Value="{DynamicResource Fg2}"/>
-      <Setter Property="Margin" Value="0,16,0,6"/>
-    </Style>
-    <Style x:Key="CardBox" TargetType="Border">
-      <Setter Property="Background" Value="{DynamicResource Card}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="10"/>
-    </Style>
-
-    <Style TargetType="TextBox">
-      <Setter Property="Padding" Value="8,0"/>
-      <Setter Property="Height" Value="32"/>
-      <Setter Property="Background" Value="{DynamicResource Card}"/>
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="CaretBrush" Value="{DynamicResource Fg}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
-      <Setter Property="VerticalContentAlignment" Value="Center"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="TextBox">
-            <Border x:Name="b" CornerRadius="6" Background="{TemplateBinding Background}"
-                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
-              <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Fg2}"/>
-              </Trigger>
-              <Trigger Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="BtnClear" TargetType="Button">
-      <Setter Property="Foreground" Value="{DynamicResource Fg2}"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Width" Value="24"/>
-      <Setter Property="Height" Value="24"/>
-      <Setter Property="Margin" Value="0,0,4,0"/>
-      <Setter Property="HorizontalAlignment" Value="Right"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="Focusable" Value="False"/>
-      <Setter Property="ToolTip" Value="Clear"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="b" CornerRadius="12" Background="Transparent">
-              <Path Data="M0,0 L8,8 M8,0 L0,8" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.6"
-                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="b" Property="Background" Value="{DynamicResource Hover}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style TargetType="CheckBox">
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
-    </Style>
-    <Style x:Key="ComboToggle" TargetType="ToggleButton">
-      <Setter Property="Focusable" Value="False"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="ToggleButton">
-            <Border x:Name="b" CornerRadius="6" Background="{DynamicResource Card}"
-                    BorderBrush="{DynamicResource Line}" BorderThickness="1">
-              <Path Data="M0,0 L4.5,4.5 L9,0" Stroke="{DynamicResource Fg2}" StrokeThickness="1.6"
-                    HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,11,0"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Fg2}"/>
-              </Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="b" Property="BorderBrush" Value="{DynamicResource Accent}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style TargetType="ComboBox">
-      <Setter Property="Height" Value="32"/>
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="ComboBox">
-            <Grid>
-              <ToggleButton Style="{StaticResource ComboToggle}" ClickMode="Press"
-                            IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"/>
-              <ContentPresenter IsHitTestVisible="False" Margin="10,0,30,0" VerticalAlignment="Center" HorizontalAlignment="Left"
-                                Content="{TemplateBinding SelectionBoxItem}"
-                                ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"/>
-              <Popup x:Name="PART_Popup" IsOpen="{TemplateBinding IsDropDownOpen}" Placement="Bottom"
-                     AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
-                <Border Margin="0,4,0,0" Padding="4" CornerRadius="8" MaxHeight="340"
-                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
-                        Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
-                  <ScrollViewer VerticalScrollBarVisibility="Auto">
-                    <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Contained"/>
-                  </ScrollViewer>
-                </Border>
-              </Popup>
-            </Grid>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsEnabled" Value="False">
-                <Setter Property="Opacity" Value="0.5"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style TargetType="ComboBoxItem">
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="ComboBoxItem">
-            <Border x:Name="b" CornerRadius="5" Padding="9,6" Background="Transparent">
-              <ContentPresenter/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsSelected" Value="True">
-                <Setter TargetName="b" Property="Background" Value="{DynamicResource Select}"/>
-              </Trigger>
-              <Trigger Property="IsHighlighted" Value="True">
-                <Setter TargetName="b" Property="Background" Value="{DynamicResource Hover}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-
-    <!-- slim scroll bars that follow the theme -->
-    <Style x:Key="ScrollThumb" TargetType="Thumb">
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Thumb">
-            <Border x:Name="t" CornerRadius="4" Background="{DynamicResource Line}"/>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="t" Property="Background" Value="{DynamicResource Fg2}"/>
-              </Trigger>
-              <Trigger Property="IsDragging" Value="True">
-                <Setter TargetName="t" Property="Background" Value="{DynamicResource Fg2}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style TargetType="ScrollBar">
-      <Setter Property="Background" Value="{DynamicResource Card}"/>
-      <Setter Property="Width" Value="10"/>
-      <Setter Property="MinWidth" Value="10"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="ScrollBar">
-            <Grid Background="{TemplateBinding Background}">
-              <Track x:Name="PART_Track" IsDirectionReversed="True" Margin="2">
-                <Track.Thumb>
-                  <Thumb Style="{StaticResource ScrollThumb}" MinHeight="24"/>
-                </Track.Thumb>
-              </Track>
-            </Grid>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-      <Style.Triggers>
-        <Trigger Property="Orientation" Value="Horizontal">
-          <Setter Property="Width" Value="Auto"/>
-          <Setter Property="MinWidth" Value="0"/>
-          <Setter Property="Height" Value="10"/>
-          <Setter Property="MinHeight" Value="10"/>
-          <Setter Property="Template">
-            <Setter.Value>
-              <ControlTemplate TargetType="ScrollBar">
-                <Grid Background="{TemplateBinding Background}">
-                  <Track x:Name="PART_Track" IsDirectionReversed="False" Margin="2">
-                    <Track.Thumb>
-                      <Thumb Style="{StaticResource ScrollThumb}" MinWidth="24"/>
-                    </Track.Thumb>
-                  </Track>
-                </Grid>
-              </ControlTemplate>
-            </Setter.Value>
-          </Setter>
-        </Trigger>
-      </Style.Triggers>
-    </Style>
-
-    <!-- lists -->
-    <Style TargetType="DataGrid">
-      <Setter Property="Background" Value="{DynamicResource Card}"/>
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="RowBackground" Value="{DynamicResource Card}"/>
-      <Setter Property="AlternatingRowBackground" Value="{DynamicResource Card}"/>
-      <Setter Property="GridLinesVisibility" Value="Horizontal"/>
-      <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource Line}"/>
-      <Setter Property="HeadersVisibility" Value="Column"/>
-      <Setter Property="RowHeight" Value="34"/>
-      <Setter Property="AutoGenerateColumns" Value="False"/>
-      <Setter Property="IsReadOnly" Value="True"/>
-      <Setter Property="CanUserAddRows" Value="False"/>
-      <Setter Property="CanUserResizeRows" Value="False"/>
-      <Setter Property="SelectionMode" Value="Extended"/>
-      <Setter Property="SelectionUnit" Value="FullRow"/>
-    </Style>
-    <Style TargetType="DataGridColumnHeader">
-      <Setter Property="Background" Value="{DynamicResource Card}"/>
-      <Setter Property="Foreground" Value="{DynamicResource Fg2}"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Padding" Value="10,9"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
-      <Setter Property="BorderThickness" Value="0,0,0,1"/>
-    </Style>
-    <Style TargetType="DataGridCell">
-      <Setter Property="Padding" Value="10,0"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="DataGridCell">
-            <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
-              <ContentPresenter VerticalAlignment="Center"/>
-            </Border>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-      <Style.Triggers>
-        <Trigger Property="IsSelected" Value="True">
-          <Setter Property="Background" Value="{DynamicResource Select}"/>
-          <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-        </Trigger>
-      </Style.Triggers>
-    </Style>
+<!--@THEME@-->
   </Window.Resources>
 
   <Grid>
@@ -377,62 +17,44 @@
 
     <!-- ============================ SIDEBAR ============================ -->
     <Border Grid.Column="0" Background="{DynamicResource Side}" BorderBrush="{DynamicResource Line}" BorderThickness="0,0,1,0">
-      <DockPanel Margin="14,18,14,14">
+      <DockPanel Margin="16,20,16,16">
         <StackPanel DockPanel.Dock="Top">
-          <TextBlock Text="Workset Manager" FontSize="17" FontWeight="SemiBold" Margin="4,0,0,2" Foreground="{DynamicResource Fg}"/>
-          <TextBlock x:Name="txtModel" Style="{StaticResource Hint}" Margin="4,0,0,18" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
-
-          <RadioButton x:Name="navWs" Style="{StaticResource Nav}" GroupName="nav" IsChecked="True">
-            <StackPanel>
-              <TextBlock Text="Worksets" FontWeight="SemiBold"/>
-              <TextBlock Text="Create, edit and claim" Style="{StaticResource Hint}" FontSize="11"/>
-            </StackPanel>
-          </RadioButton>
-          <RadioButton x:Name="navMap" Style="{StaticResource Nav}" GroupName="nav">
-            <StackPanel>
-              <DockPanel>
-                <Border x:Name="badgeMap" DockPanel.Dock="Right" CornerRadius="8" Padding="6,0" Background="{DynamicResource WarnButton}" Visibility="Collapsed">
-                  <TextBlock x:Name="txtBadgeMap" Foreground="White" FontSize="10.5" FontWeight="SemiBold"/>
-                </Border>
-                <TextBlock Text="Category mapping" FontWeight="SemiBold"/>
-              </DockPanel>
-              <TextBlock Text="Where new elements go" Style="{StaticResource Hint}" FontSize="11"/>
-            </StackPanel>
-          </RadioButton>
-          <RadioButton x:Name="navAct" Style="{StaticResource Nav}" GroupName="nav">
-            <StackPanel>
-              <TextBlock Text="Activity" FontWeight="SemiBold"/>
-              <TextBlock Text="What happened lately" Style="{StaticResource Hint}" FontSize="11"/>
-            </StackPanel>
-          </RadioButton>
+          <TextBlock Text="Workset Manager" FontSize="16" FontWeight="SemiBold" Margin="4,0,0,4"/>
+          <TextBlock x:Name="txtModel" Style="{StaticResource Small}" Margin="4,0,0,16" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+          <RadioButton x:Name="navWs" Style="{StaticResource Nav}" GroupName="nav" Content="Worksets" IsChecked="True"/>
+          <RadioButton x:Name="navCat" Style="{StaticResource Nav}" GroupName="nav" Content="By category"/>
+          <RadioButton x:Name="navRev" Style="{StaticResource Nav}" GroupName="nav" Content="Review"/>
+          <RadioButton x:Name="navFlt" Style="{StaticResource Nav}" GroupName="nav" Content="Workset filters"/>
+          <RadioButton x:Name="navAct" Style="{StaticResource Nav}" GroupName="nav" Content="Activity"/>
         </StackPanel>
 
         <StackPanel DockPanel.Dock="Bottom">
-          <Border Style="{StaticResource CardBox}" Padding="12,10" Margin="0,0,0,4">
+          <Border Style="{StaticResource CardBox}" Padding="12" Margin="0,0,0,16">
             <StackPanel>
-              <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                <Ellipse x:Name="dotLive" Width="9" Height="9" Fill="#1F9D55" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                <TextBlock x:Name="txtLive" Text="Live" FontWeight="SemiBold" Foreground="{DynamicResource Fg}"/>
-              </StackPanel>
-              <TextBlock x:Name="txtLiveHint" Style="{StaticResource Hint}" FontSize="11" Margin="0,-4,0,8"/>
-              <TextBlock Text="Active workset" Style="{StaticResource Hint}" FontSize="11"/>
-              <TextBlock x:Name="txtActive" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,0,6" Foreground="{DynamicResource Fg}"/>
-              <TextBlock Text="You are" Style="{StaticResource Hint}" FontSize="11"/>
-              <TextBlock x:Name="txtUser" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource Fg}"/>
+              <DockPanel>
+                <Ellipse x:Name="dotLive" Width="8" Height="8" Fill="{DynamicResource Good}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                <TextBlock x:Name="txtLive" Text="Live" FontWeight="SemiBold"/>
+              </DockPanel>
+              <TextBlock x:Name="txtLiveHint" Style="{StaticResource Small}" Margin="16,0,0,12"/>
+              <TextBlock Text="Active workset" Style="{StaticResource Small}"/>
+              <TextBlock x:Name="txtActive" FontFamily="{StaticResource Mono}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,0,0,8"/>
+              <TextBlock Text="User" Style="{StaticResource Small}"/>
+              <TextBlock x:Name="txtUser" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
             </StackPanel>
           </Border>
-          <TextBlock Text="CENTRAL MODEL" Style="{StaticResource Section}" Margin="4,12,0,6"/>
-          <Button x:Name="btnSync" Style="{StaticResource BtnWide}" Content="Sync now" ToolTip="Synchronize with central. Your worksets stay editable."/>
-          <Button x:Name="btnRelinquish" Style="{StaticResource BtnWide}" Content="Relinquish all mine..." ToolTip="Give back everything you have checked out. Offers Sync, Relinquish, Sync."/>
-          <Button x:Name="btnRefresh" Style="{StaticResource BtnWide}" Content="Refresh" ToolTip="Read the model again."/>
-          <Button x:Name="btnClose" Style="{StaticResource BtnWide}" Content="Close" Margin="0,10,0,0" ToolTip="Esc clears the selection first, then closes."/>
+          <Button x:Name="btnSync" Style="{StaticResource BtnCol}" Content="Synchronize"
+                  ToolTip="Synchronize with central. Your worksets stay checked out to you."/>
+          <Button x:Name="btnRelinquish" Style="{StaticResource BtnCol}" Content="Relinquish all..."
+                  ToolTip="Give back everything you have checked out. You confirm first."/>
+          <Button x:Name="btnRefresh" Style="{StaticResource BtnCol}" Content="Refresh" Margin="0"
+                  ToolTip="Read the model again (F5)."/>
         </StackPanel>
         <Grid/>
       </DockPanel>
     </Border>
 
     <!-- ============================ MAIN ============================ -->
-    <Grid Grid.Column="1" Margin="24,20,24,14">
+    <Grid Grid.Column="1" Margin="24,20,24,16">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
@@ -440,28 +62,53 @@
         <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
 
-      <!-- page header -->
-      <StackPanel Grid.Row="0" Margin="0,0,0,14">
+      <!-- page header: title, and the page's own tools on the right -->
+      <DockPanel Grid.Row="0" Margin="0,0,0,16" Height="32">
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <Grid x:Name="pnlTbWs" Width="240">
+            <TextBox x:Name="tbWsSearch" Padding="8,0,30,0"/>
+            <TextBlock x:Name="phWs" Text="Search worksets" IsHitTestVisible="False" Margin="11,0,0,0"
+                       VerticalAlignment="Center" Foreground="{DynamicResource Fg2}"/>
+            <Button x:Name="btnWsClear" Style="{StaticResource BtnClear}" Visibility="Collapsed"/>
+          </Grid>
+          <Grid x:Name="pnlTbCat" Width="240" Visibility="Collapsed">
+            <TextBox x:Name="tbCatSearch" Padding="8,0,30,0" ToolTip="Search categories, families and types."/>
+            <TextBlock x:Name="phCat" Text="Search families and types" IsHitTestVisible="False" Margin="11,0,0,0"
+                       VerticalAlignment="Center" Foreground="{DynamicResource Fg2}" TextTrimming="CharacterEllipsis"/>
+            <Button x:Name="btnCatClear" Style="{StaticResource BtnClear}" Visibility="Collapsed"/>
+          </Grid>
+          <StackPanel x:Name="pnlTemplate" Orientation="Horizontal" Visibility="Collapsed">
+            <Button x:Name="btnImport" Style="{StaticResource Btn}" Content="Import..." Margin="0,0,8,0"
+                    ToolTip="Add the filters of a template file. Filters with the same name are replaced."/>
+            <Button x:Name="btnExport" Style="{StaticResource Btn}" Content="Export..."
+                    ToolTip="Save these filters to a template file for other models."/>
+          </StackPanel>
+          <StackPanel x:Name="pnlTbAct" Orientation="Horizontal" Visibility="Collapsed">
+            <Button x:Name="btnActClear" Style="{StaticResource Btn}" Content="Clear log" Margin="0,0,8,0"
+                    ToolTip="Clear the log kept on this PC. Teammates' activity stays."/>
+            <Button x:Name="btnScan" Style="{StaticResource BtnPrimary}" Content="Scan my worksets"
+                    ToolTip="Find who last changed the elements on the worksets you claimed."/>
+          </StackPanel>
+        </StackPanel>
         <TextBlock x:Name="txtPageTitle" Text="Worksets" Style="{StaticResource PageTitle}"/>
-        <TextBlock x:Name="txtPageHint" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
-      </StackPanel>
+      </DockPanel>
 
-      <!-- message bar -->
-      <Border x:Name="barWarn" Grid.Row="1" Visibility="Collapsed" Margin="0,0,0,12" Padding="14,10"
-              CornerRadius="8" Background="{DynamicResource WarnBg}" BorderBrush="{DynamicResource WarnLine}" BorderThickness="1">
+      <!-- message bar: info, warning or a confirmation -->
+      <Border x:Name="barWarn" Grid.Row="1" Visibility="Collapsed" Margin="0,0,0,16" Padding="12"
+              CornerRadius="10" Background="{DynamicResource WarnBg}" BorderBrush="{DynamicResource WarnLine}" BorderThickness="1">
         <StackPanel>
           <DockPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
-              <Button x:Name="btnWarnYes" Style="{StaticResource BtnWarn}" Margin="8,0,0,0"/>
+              <Button x:Name="btnWarnYes" Style="{StaticResource BtnPrimary}" Margin="8,0,0,0"/>
               <Button x:Name="btnWarnAlt" Style="{StaticResource Btn}" Margin="8,0,0,0"/>
               <Button x:Name="btnWarnNo" Style="{StaticResource Btn}" Content="Dismiss" Margin="8,0,0,0"/>
             </StackPanel>
             <TextBlock x:Name="txtWarn" TextWrapping="Wrap" Foreground="{DynamicResource WarnFg}" VerticalAlignment="Center"/>
           </DockPanel>
-          <StackPanel x:Name="pnlWarnExtra" Orientation="Horizontal" Margin="0,10,0,0" Visibility="Collapsed">
-            <TextBlock Text="Move its elements to" VerticalAlignment="Center" Margin="0,0,8,0" Foreground="{DynamicResource WarnFg}"/>
-            <ComboBox x:Name="cbMoveTo" Width="240" Margin="0,0,14,0"/>
-            <CheckBox x:Name="chkDeleteElements" Content="Delete its elements instead" Foreground="{DynamicResource WarnFg}"/>
+          <StackPanel x:Name="pnlWarnExtra" Orientation="Horizontal" Margin="0,12,0,0" Visibility="Collapsed">
+            <TextBlock x:Name="txtMoveTo" Text="Move elements to" Style="{StaticResource Label}" Foreground="{Binding Foreground, ElementName=txtWarn}"/>
+            <ComboBox x:Name="cbMoveTo" Width="240" Margin="0,0,16,0" FontFamily="{StaticResource Mono}"/>
+            <CheckBox x:Name="chkDeleteElements" Content="Delete the elements instead" Foreground="{Binding Foreground, ElementName=txtWarn}"/>
           </StackPanel>
         </StackPanel>
       </Border>
@@ -470,278 +117,597 @@
       <Grid x:Name="pageWs" Grid.Row="2">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="300"/>
+          <ColumnDefinition Width="16"/>
+          <ColumnDefinition Width="200"/>
         </Grid.ColumnDefinitions>
         <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <DockPanel Grid.Row="0" Grid.Column="0" Margin="0,0,16,0">
-          <Button x:Name="btnNew" DockPanel.Dock="Left" Style="{StaticResource BtnPrimary}" Content="+  New workset"/>
-          <Grid DockPanel.Dock="Right" Width="230" Margin="0,0,0,8">
-            <TextBox x:Name="tbWsSearch" Padding="8,0,30,0"/>
-            <TextBlock x:Name="phWs" Text="Search worksets" IsHitTestVisible="False" Margin="11,0,0,0"
-                       VerticalAlignment="Center" Foreground="{DynamicResource Fg2}"/>
-            <Button x:Name="btnWsClear" Style="{StaticResource BtnClear}" Visibility="Collapsed"/>
-          </Grid>
-          <Grid/>
-        </DockPanel>
-
-        <Border x:Name="pnlName" Grid.Row="1" Grid.Column="0" Visibility="Collapsed" Margin="0,0,16,10" Padding="12,10"
-                CornerRadius="8" Background="{DynamicResource AccentSoft}">
-          <DockPanel>
-            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-              <Button x:Name="btnNameOk" Style="{StaticResource BtnPrimary}" Content="Create" Margin="8,0,0,0"/>
-              <Button x:Name="btnNameCancel" Style="{StaticResource Btn}" Content="Cancel" Margin="8,0,0,0"/>
-            </StackPanel>
-            <CheckBox x:Name="chkClaimNew" DockPanel.Dock="Right" Content="Claim it as mine" Margin="14,0,0,0"/>
-            <TextBlock x:Name="txtNameLabel" DockPanel.Dock="Left" Text="Name" VerticalAlignment="Center" Margin="0,0,10,0" FontWeight="SemiBold"/>
-            <TextBox x:Name="tbName" Height="30"/>
-          </DockPanel>
+        <Border x:Name="pnlName" Grid.Row="0" Grid.Column="0" Visibility="Collapsed" Margin="0,0,0,12" Padding="12"
+                CornerRadius="10" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource Accent}" BorderThickness="1">
+          <StackPanel>
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="btnNameOk" Style="{StaticResource BtnPrimary}" Content="Create" Margin="8,0,0,0"/>
+                <Button x:Name="btnNameCancel" Style="{StaticResource Btn}" Content="Cancel" Margin="8,0,0,0"/>
+              </StackPanel>
+              <TextBlock x:Name="txtNameLabel" DockPanel.Dock="Left" Text="Name" Style="{StaticResource Label}" Foreground="{DynamicResource Fg}" FontWeight="SemiBold"/>
+              <TextBox x:Name="tbName" FontFamily="{StaticResource Mono}"/>
+            </DockPanel>
+            <!-- the options of a new workset (not shown for Rename) -->
+            <WrapPanel x:Name="pnlNewOpts" Margin="0,12,0,0">
+              <CheckBox x:Name="chkVisibleNew" Content="Visible in all views" Margin="0,0,24,0"
+                        ToolTip="Shown by default in every view. Off: hidden in all views until a view turns it on."/>
+              <CheckBox x:Name="chkActiveNew" Content="Make active" Margin="0,0,24,0"
+                        ToolTip="New elements you place go on it."/>
+              <CheckBox x:Name="chkClaimNew" Content="Claim as mine" Margin="0,0,24,0"
+                        ToolTip="Teammates get a notice when they place elements on it."/>
+              <CheckBox x:Name="chkRelinquishNew" Content="Relinquish after creating"
+                        ToolTip="Give it back so it is not editable by you. Needs the central model; Revit may ask you to sync first."/>
+            </WrapPanel>
+          </StackPanel>
         </Border>
 
-        <Border Grid.Row="2" Grid.Column="0" Style="{StaticResource CardBox}" Padding="2" Margin="0,0,16,0">
+        <Border Grid.Row="1" Grid.Column="0" Style="{StaticResource CardBox}" Padding="1">
           <DataGrid x:Name="gridWs">
             <DataGrid.Columns>
-              <DataGridTemplateColumn Header="Workset" Width="2*" SortMemberPath="name">
+              <DataGridTemplateColumn Header="Workset" Width="2.5*" SortMemberPath="name">
                 <DataGridTemplateColumn.CellTemplate>
                   <DataTemplate>
-                    <StackPanel Orientation="Horizontal">
-                      <TextBlock Text="{Binding name}" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                      <Border CornerRadius="8" Padding="7,1" Margin="8,0,0,0" Background="{DynamicResource AccentSoft}" Visibility="{Binding active_vis}" VerticalAlignment="Center">
-                        <TextBlock Text="Active" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource Accent}"/>
+                    <DockPanel LastChildFill="True">
+                      <Border DockPanel.Dock="Right" CornerRadius="4" Padding="6,1" Margin="8,0,0,0" Background="{DynamicResource AccentSoft}" Visibility="{Binding active_vis}" VerticalAlignment="Center">
+                        <TextBlock Text="Active" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource AccentText}"/>
                       </Border>
-                    </StackPanel>
+                      <TextBlock Text="{Binding name}" ToolTip="{Binding tip}" FontFamily="{StaticResource Mono}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    </DockPanel>
                   </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
               </DataGridTemplateColumn>
-              <DataGridTemplateColumn Header="Claimed by" Width="1.4*" SortMemberPath="claim_text">
+              <DataGridTemplateColumn Header="Claimed by" Width="1.2*" SortMemberPath="claim_text">
                 <DataGridTemplateColumn.CellTemplate>
                   <DataTemplate>
-                    <Border CornerRadius="10" Padding="9,2" HorizontalAlignment="Left" Background="{Binding claim_bg}">
+                    <Border CornerRadius="4" Padding="6,1" HorizontalAlignment="Left" VerticalAlignment="Center" Background="{Binding claim_bg}">
                       <TextBlock Text="{Binding claim_text}" Foreground="{Binding claim_fg}" FontSize="11" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
                     </Border>
                   </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
               </DataGridTemplateColumn>
-              <DataGridTextColumn Header="Checked out by" Binding="{Binding owner}" Width="1.2*"/>
-              <DataGridTextColumn Header="Elements" Binding="{Binding elements}" Width="80" SortMemberPath="elements_n"/>
-            </DataGrid.Columns>
-          </DataGrid>
-        </Border>
-
-        <!-- details -->
-        <Border Grid.Row="0" Grid.RowSpan="3" Grid.Column="1" Style="{StaticResource CardBox}" Padding="16,14">
-          <ScrollViewer VerticalScrollBarVisibility="Auto">
-            <StackPanel>
-              <TextBlock x:Name="txtWsEmpty" Style="{StaticResource Hint}" Text="Select a workset on the left to see what you can do with it. Hold Ctrl to select several."/>
-              <StackPanel x:Name="pnlWsDetail" Visibility="Collapsed">
-                <TextBlock x:Name="txtWsName" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                <TextBlock x:Name="txtWsSummary" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
-
-                <TextBlock Text="IN REVIT" Style="{StaticResource Section}"/>
-                <TextBlock x:Name="txtWsRevit" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                <Button x:Name="btnActive" Style="{StaticResource BtnWide}" Content="Make it my active workset" ToolTip="New elements are created on the active workset."/>
-                <Button x:Name="btnEditable" Style="{StaticResource BtnWide}" Content="Make editable (check out)" ToolTip="Checks the workset out to you, so nobody else can change it until you relinquish it."/>
-
-                <TextBlock Text="CLAIM" Style="{StaticResource Section}"/>
-                <TextBlock x:Name="txtWsClaim" TextWrapping="Wrap" Margin="0,0,0,4"/>
-                <TextBlock Style="{StaticResource Hint}" FontSize="11" Margin="0,0,0,8"
-                           Text="A claim tells teammates who use IMM whose workset this is. They get a notice when they place elements on it. It does not lock anything in Revit."/>
-                <Button x:Name="btnClaim" Style="{StaticResource BtnWide}" Content="Claim as mine"/>
-                <Button x:Name="btnShare" Style="{StaticResource BtnWide}" Content="Claim as shared (others welcome)"/>
-                <Button x:Name="btnUnclaim" Style="{StaticResource BtnWide}" Content="Remove my claim"/>
-
-                <TextBlock Text="EDIT" Style="{StaticResource Section}"/>
-                <Button x:Name="btnRename" Style="{StaticResource BtnWide}" Content="Rename..."/>
-                <Button x:Name="btnDelete" Style="{StaticResource BtnWide}" Foreground="{DynamicResource Danger}" Content="Delete..."/>
-              </StackPanel>
-            </StackPanel>
-          </ScrollViewer>
-        </Border>
-      </Grid>
-
-      <!-- ============== PAGE: MAPPING ============== -->
-      <Grid x:Name="pageMap" Grid.Row="2" Visibility="Collapsed">
-        <Grid.ColumnDefinitions>
-          <ColumnDefinition Width="*"/>
-          <ColumnDefinition Width="300"/>
-        </Grid.ColumnDefinitions>
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="*"/>
-          <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-
-        <Grid Grid.Row="0" Grid.Column="0" Margin="0,0,16,8">
-          <Grid.ColumnDefinitions>
-            <ColumnDefinition Width="150"/>
-            <ColumnDefinition Width="130"/>
-            <ColumnDefinition Width="*" MinWidth="110"/>
-            <ColumnDefinition Width="Auto"/>
-          </Grid.ColumnDefinitions>
-          <ComboBox x:Name="cbFilter" Grid.Column="0" Margin="0,0,8,0"/>
-          <ComboBox x:Name="cbDiscipline" Grid.Column="1" Margin="0,0,8,0"/>
-          <Grid Grid.Column="2">
-            <TextBox x:Name="tbSearch" Padding="8,0,30,0"/>
-            <TextBlock x:Name="phMap" Text="Search categories" IsHitTestVisible="False" Margin="11,0,0,0"
-                       VerticalAlignment="Center" Foreground="{DynamicResource Fg2}" TextTrimming="CharacterEllipsis"/>
-            <Button x:Name="btnMapClear" Style="{StaticResource BtnClear}" Visibility="Collapsed"/>
-          </Grid>
-          <CheckBox x:Name="chkTypes" Grid.Column="3" Content="Show types" Margin="10,0,0,0"
-                    ToolTip="List the types under each category, so a type can go to its own workset (for example skirting walls to ID_SKIRTING)."/>
-        </Grid>
-
-        <Border Grid.Row="1" Grid.Column="0" Style="{StaticResource CardBox}" Padding="2" Margin="0,0,16,0">
-          <DataGrid x:Name="gridMap">
-            <DataGrid.Columns>
-              <DataGridTemplateColumn Header="" Width="30" SortMemberPath="kind">
+              <DataGridTextColumn Header="Checked out by" Binding="{Binding owner}" Width="1.1*" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTemplateColumn Width="130" SortMemberPath="elements_n">
+                <DataGridTemplateColumn.Header>
+                  <TextBlock Text="Elements">
+                    <TextBlock.ToolTip>
+                      <ToolTip MaxWidth="320"><TextBlock TextWrapping="Wrap" Text="Elements on the workset. Red: on the wrong workset. Green: approved to stay."/></ToolTip>
+                    </TextBlock.ToolTip>
+                  </TextBlock>
+                </DataGridTemplateColumn.Header>
                 <DataGridTemplateColumn.CellTemplate>
                   <DataTemplate>
-                    <Ellipse Width="9" Height="9" Fill="{Binding dot}" HorizontalAlignment="Center"/>
+                    <TextBlock VerticalAlignment="Center" ToolTip="{Binding count_tip}">
+                      <Run Text="{Binding elements, Mode=OneWay}"/><Run Text="{Binding bad_text, Mode=OneWay}" Foreground="{DynamicResource Danger}" FontWeight="SemiBold"/><Run Text="{Binding ok_text, Mode=OneWay}" Foreground="{DynamicResource Good}" FontWeight="SemiBold"/>
+                    </TextBlock>
                   </DataTemplate>
                 </DataGridTemplateColumn.CellTemplate>
               </DataGridTemplateColumn>
-              <DataGridTextColumn Header="Category" Binding="{Binding name}" Width="1.8*">
-                <DataGridTextColumn.ElementStyle>
-                  <Style TargetType="TextBlock">
-                    <Setter Property="FontWeight" Value="{Binding weight}"/>
-                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                    <Setter Property="ToolTip" Value="{Binding name}"/>
-                  </Style>
-                </DataGridTextColumn.ElementStyle>
-              </DataGridTextColumn>
-              <DataGridTextColumn Header="Goes to workset" Binding="{Binding ws_text}" Width="1.3*">
-                <DataGridTextColumn.ElementStyle>
-                  <Style TargetType="TextBlock">
-                    <Setter Property="Foreground" Value="{Binding ws_fg}"/>
-                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                    <Setter Property="ToolTip" Value="{Binding ws_text}"/>
-                  </Style>
-                </DataGridTextColumn.ElementStyle>
-              </DataGridTextColumn>
-              <DataGridTextColumn Header="Status" Binding="{Binding source}" Width="0.7*">
-                <DataGridTextColumn.ElementStyle>
-                  <Style TargetType="TextBlock">
-                    <Setter Property="Foreground" Value="{DynamicResource Fg2}"/>
-                    <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-                  </Style>
-                </DataGridTextColumn.ElementStyle>
-              </DataGridTextColumn>
-              <DataGridTextColumn Header="In model" Binding="{Binding count}" Width="74" SortMemberPath="count_n"/>
             </DataGrid.Columns>
           </DataGrid>
         </Border>
 
-        <!-- legend + save -->
-        <DockPanel Grid.Row="2" Grid.Column="0" Margin="0,10,16,0">
-          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
-            <Button x:Name="btnRevertMap" Style="{StaticResource Btn}" Content="Undo changes" Margin="0,0,8,0"/>
-            <Button x:Name="btnSaveMap" Style="{StaticResource BtnPrimary}" Content="Save mapping" Margin="0"/>
-          </StackPanel>
-          <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
-            <TextBlock x:Name="txtMapStatus" FontWeight="SemiBold" TextWrapping="Wrap"/>
-            <WrapPanel Margin="0,4,0,0">
-              <StackPanel Orientation="Horizontal" Margin="0,0,12,2">
-                <Ellipse Width="8" Height="8" Fill="#1F9D55" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                <TextBlock Text="mapped" Style="{StaticResource Hint}" FontSize="11"/>
-              </StackPanel>
-              <StackPanel Orientation="Horizontal" Margin="0,0,12,2">
-                <Ellipse Width="8" Height="8" Fill="#2F6FEB" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                <TextBlock Text="from a teammate" Style="{StaticResource Hint}" FontSize="11"/>
-              </StackPanel>
-              <StackPanel Orientation="Horizontal" Margin="0,0,12,2">
-                <Ellipse Width="8" Height="8" Fill="#E8590C" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                <TextBlock Text="needs a workset or a decision" Style="{StaticResource Hint}" FontSize="11"/>
-              </StackPanel>
-              <StackPanel Orientation="Horizontal" Margin="0,0,12,2">
-                <Ellipse Width="8" Height="8" Fill="#A0A8B0" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                <TextBlock Text="never moved" Style="{StaticResource Hint}" FontSize="11"/>
-              </StackPanel>
-            </WrapPanel>
-          </StackPanel>
-        </DockPanel>
-
-        <!-- right column: details + helpers -->
-        <Border Grid.Row="0" Grid.RowSpan="3" Grid.Column="1" Style="{StaticResource CardBox}" Padding="16,14">
+        <!-- actions: one column of buttons, like Revit's Worksets dialog -->
+        <Border Grid.Row="0" Grid.RowSpan="2" Grid.Column="2" Style="{StaticResource CardBox}" Padding="12">
           <ScrollViewer VerticalScrollBarVisibility="Auto">
             <StackPanel>
-              <TextBlock x:Name="txtCatEmpty" Style="{StaticResource Hint}" Text="Select one or more categories on the left, then pick the workset they should go to. Hold Ctrl or Shift to select several."/>
-              <StackPanel x:Name="pnlCatDetail" Visibility="Collapsed">
-                <TextBlock x:Name="txtCatName" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                <TextBlock x:Name="txtCatSummary" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
-
-                <TextBlock x:Name="txtMapToLabel" Text="GOES TO WORKSET" Style="{StaticResource Section}"/>
-                <ComboBox x:Name="cbMapTo" Margin="0,0,0,8"/>
-                <Button x:Name="btnClearMap" Style="{StaticResource BtnWide}" Content="Remove mapping"/>
-                <CheckBox x:Name="chkNever" Content="Never move this category" Margin="0,6,0,2"/>
-                <TextBlock x:Name="txtNeverHint" Style="{StaticResource Hint}" FontSize="11" Text="New elements of it stay on the active workset, even if a teammate maps it."/>
-                <TextBlock x:Name="txtTypesHint" Style="{StaticResource Hint}" FontSize="11" Margin="0,8,0,0" Visibility="Collapsed"
-                           Text="Its types can go to different worksets. Tick Show types above the list to set them one by one."/>
-
-                <Border x:Name="pnlSuggest" Visibility="Collapsed" Margin="0,14,0,0" Padding="12,10" CornerRadius="8" Background="{DynamicResource AccentSoft}">
-                  <StackPanel>
-                    <TextBlock x:Name="txtSuggest" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                    <Button x:Name="btnAcceptSuggest" Style="{StaticResource BtnPrimary}" Content="Use suggestion" HorizontalAlignment="Left" Margin="0"/>
-                  </StackPanel>
+              <DockPanel Margin="0,0,0,8">
+                <Border x:Name="helpClaim" DockPanel.Dock="Right" Width="18" Height="18" CornerRadius="9" BorderThickness="1"
+                        BorderBrush="{DynamicResource Fg2}" Cursor="Help" Background="Transparent" VerticalAlignment="Center"
+                        ToolTipService.ShowDuration="30000" ToolTipService.InitialShowDelay="100">
+                  <Border.ToolTip>
+                    <ToolTip MaxWidth="280">
+                      <TextBlock TextWrapping="Wrap" Text="A claim tells IMM teammates whose workset it is. Mine: they get a notice when they place elements on it. Shared: yours, but others are welcome. A claim never locks anything in Revit; to lock it, make it editable."/>
+                    </ToolTip>
+                  </Border.ToolTip>
+                  <TextBlock Text="?" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource Fg2}"
+                             HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Border>
+                <TextBlock Text="Claim" Style="{StaticResource Head}" Margin="0"/>
+              </DockPanel>
+              <Button x:Name="btnClaim" Style="{StaticResource BtnCol}" Content="Claim as mine"
+                      ToolTip="Teammates get a notice when they place elements on it."/>
+              <Button x:Name="btnShare" Style="{StaticResource BtnCol}" Content="Claim as shared"
+                      ToolTip="Yours, but teammates are welcome: no notice."/>
+              <Button x:Name="btnUnclaim" Style="{StaticResource BtnCol}" Content="Remove claim"/>
 
-                <Border x:Name="pnlConflict" Visibility="Collapsed" Margin="0,14,0,0" Padding="12,10" CornerRadius="8"
-                        Background="{DynamicResource WarnBg}" BorderBrush="{DynamicResource WarnLine}" BorderThickness="1">
-                  <StackPanel>
-                    <TextBlock Text="Teammates disagree" FontWeight="SemiBold" Foreground="{DynamicResource WarnFg}"/>
-                    <TextBlock x:Name="txtConflict" TextWrapping="Wrap" Foreground="{DynamicResource WarnFg}" Margin="0,4,0,8"/>
-                    <WrapPanel>
-                      <Button x:Name="btnKeepMine" Style="{StaticResource BtnWarn}" Content="Keep mine"/>
-                      <Button x:Name="btnUseTheirs" Style="{StaticResource Btn}" Content="Use theirs"/>
-                    </WrapPanel>
-                  </StackPanel>
-                </Border>
-              </StackPanel>
+              <Border Style="{StaticResource Rule}"/>
+              <TextBlock Text="Workset" Style="{StaticResource Head}"/>
+              <Button x:Name="btnNew" Style="{StaticResource BtnCol}" Content="New" ToolTip="Create a user workset."/>
+              <Button x:Name="btnRename" Style="{StaticResource BtnCol}" Content="Rename"/>
+              <Button x:Name="btnDelete" Style="{StaticResource BtnCol}" Content="Delete..."
+                      ToolTip="Delete the workset. You choose where its elements go first."/>
+              <Button x:Name="btnActive" Style="{StaticResource BtnCol}" Content="Make active" Margin="0,8,0,8"/>
+              <Button x:Name="btnEditable" Style="{StaticResource BtnCol}" Content="Make editable"/>
 
-              <Border Height="1" Background="{DynamicResource Line}" Margin="0,18,0,0"/>
-              <TextBlock Text="SUGGEST A MAPPING FOR ME" Style="{StaticResource Section}"/>
-              <Button x:Name="btnAuto" Style="{StaticResource BtnWide}" Content="Suggest from workset names"
-                      ToolTip="Matches categories and types to your worksets by name, short forms and wall function. For example Doors to BEC_DOR, a Skirting wall type to ID_SKIRTING and a retaining wall to STR_RETAINING_WALLS."/>
-              <Button x:Name="btnApplyProposals" Style="{StaticResource BtnWide}" Content="Use all suggestions" Visibility="Collapsed"/>
-
-              <TextBlock Text="TEMPLATE FILE" Style="{StaticResource Section}"/>
-              <WrapPanel>
-                <Button x:Name="btnImport" Style="{StaticResource Btn}" Content="Import..."/>
-                <Button x:Name="btnExport" Style="{StaticResource Btn}" Content="Export..."/>
-              </WrapPanel>
+              <Border Style="{StaticResource Rule}"/>
+              <TextBlock Text="Elements" Style="{StaticResource Head}"/>
+              <Button x:Name="btnShow3D" Style="{StaticResource BtnCol}" Content="Show in 3D"
+                      ToolTip="Section box and isolate the workset in a 3D view. Reset Temporary Hide/Isolate brings the rest back."/>
+              <Button x:Name="btnReview" Style="{StaticResource BtnCol}" Content="Review" Margin="0"
+                      ToolTip="Open the Review page on the selected workset."/>
             </StackPanel>
           </ScrollViewer>
         </Border>
       </Grid>
 
-      <!-- ============== PAGE: ACTIVITY ============== -->
-      <Grid x:Name="pageAct" Grid.Row="2" Visibility="Collapsed">
+      <!-- ============== PAGE: BY CATEGORY ============== -->
+      <!-- one row per loadable family, or per type of a system family; edits
+           wait in the list until Apply, whatever categories are shown -->
+      <Grid x:Name="pageCat" Grid.Row="2" Visibility="Collapsed">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <WrapPanel Grid.Row="0">
-          <Button x:Name="btnScan" Style="{StaticResource BtnPrimary}" Content="Check who edited my worksets" ToolTip="Reads who last changed each element on the worksets you claimed."/>
-          <Button x:Name="btnActRefresh" Style="{StaticResource Btn}" Content="Refresh"/>
-          <Button x:Name="btnActClear" Style="{StaticResource Btn}" Content="Clear my log"/>
-        </WrapPanel>
-        <Border Grid.Row="1" Style="{StaticResource CardBox}" Padding="2">
-          <DataGrid x:Name="gridAct" SelectionMode="Single">
-            <DataGrid.Columns>
-              <DataGridTextColumn Header="When" Binding="{Binding when}" Width="140"/>
-              <DataGridTextColumn Header="Who" Binding="{Binding who}" Width="150"/>
-              <DataGridTextColumn Header="What happened" Binding="{Binding what}" Width="3*"/>
-              <DataGridTextColumn Header="Model" Binding="{Binding model}" Width="1.2*"/>
-            </DataGrid.Columns>
-          </DataGrid>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+          <TextBlock DockPanel.Dock="Left" Text="Categories" Style="{StaticResource Label}"/>
+          <Grid DockPanel.Dock="Left" Width="320" Height="32">
+            <ToggleButton x:Name="tglCats" Style="{StaticResource ComboToggle}" Focusable="True"/>
+            <TextBlock x:Name="txtCats" IsHitTestVisible="False" Margin="10,0,30,0" VerticalAlignment="Center"
+                       TextTrimming="CharacterEllipsis"/>
+            <Popup x:Name="popCats" PlacementTarget="{Binding ElementName=tglCats}" Placement="Bottom"
+                   StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+              <Border Margin="0,4,0,0" Padding="8" CornerRadius="8" Width="320"
+                      Background="{DynamicResource Card}" BorderBrush="{DynamicResource Line}" BorderThickness="1">
+                <DockPanel>
+                  <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,8">
+                    <Button x:Name="btnCatsAll" Style="{StaticResource BtnSmall}" Content="Check all" Margin="0,0,8,0"/>
+                    <Button x:Name="btnCatsNone" Style="{StaticResource BtnSmall}" Content="Check none"/>
+                  </StackPanel>
+                  <ListBox x:Name="lstCats" ItemContainerStyle="{StaticResource CheckRow}" MaxHeight="360"
+                           SelectionMode="Single" IsTextSearchEnabled="False"/>
+                </DockPanel>
+              </Border>
+            </Popup>
+          </Grid>
+          <TextBlock x:Name="txtCatCount" Style="{StaticResource Hint}" VerticalAlignment="Center" Margin="16,0,0,0"
+                     TextTrimming="CharacterEllipsis"/>
+        </DockPanel>
+
+        <Border Grid.Row="1" Style="{StaticResource CardBox}" Padding="1">
+          <Grid>
+            <DataGrid x:Name="catGrid">
+              <DataGrid.RowStyle>
+                <Style TargetType="DataGridRow">
+                  <Setter Property="Background" Value="{Binding bg}"/>
+                  <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
+                  <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter Property="Background" Value="{DynamicResource Hover}"/>
+                    </Trigger>
+                    <Trigger Property="IsSelected" Value="True">
+                      <Setter Property="Background" Value="{DynamicResource Select}"/>
+                    </Trigger>
+                  </Style.Triggers>
+                </Style>
+              </DataGrid.RowStyle>
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="Category" Binding="{Binding category}" Width="1*" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTextColumn Header="Family" Binding="{Binding family}" Width="1.4*" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTemplateColumn Header="Type" Width="1.4*" SortMemberPath="type">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <TextBlock Text="{Binding type}" Foreground="{Binding type_fg}" ToolTip="{Binding type_tip}"
+                                 TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="Elements" Binding="{Binding count_text}" Width="90" SortMemberPath="count" ElementStyle="{StaticResource CellText}"/>
+                <DataGridTemplateColumn Header="Workset" Width="280" SortMemberPath="ws_text">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <Grid Margin="0,2" ToolTip="{Binding ws_tip}">
+                        <ComboBox ItemsSource="{Binding choices}" SelectedIndex="{Binding sel, Mode=OneWay}"
+                                  Height="26" FontFamily="{StaticResource Mono}"/>
+                        <TextBlock Text="Varies" Visibility="{Binding varies_vis}" IsHitTestVisible="False"
+                                   Margin="10,0,30,0" VerticalAlignment="Center" FontStyle="Italic" Foreground="{DynamicResource Fg2}"/>
+                      </Grid>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+              </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="catEmpty" Style="{StaticResource Hint}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                       Visibility="Collapsed"/>
+          </Grid>
         </Border>
+
+        <!-- "+ New workset..." in a row's list: name it here -->
+        <Border x:Name="catNewWs" Grid.Row="2" Visibility="Collapsed" Margin="0,12,0,0" Padding="12"
+                CornerRadius="10" Background="{DynamicResource AccentSoft}" BorderBrush="{DynamicResource Accent}" BorderThickness="1">
+          <StackPanel>
+            <DockPanel>
+              <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                <Button x:Name="btnCatNewOk" Style="{StaticResource BtnPrimary}" Content="Create" Margin="8,0,0,0"/>
+                <Button x:Name="btnCatNewCancel" Style="{StaticResource Btn}" Content="Cancel" Margin="8,0,0,0"/>
+              </StackPanel>
+              <TextBlock DockPanel.Dock="Left" Text="New workset" Style="{StaticResource Label}" Foreground="{DynamicResource Fg}" FontWeight="SemiBold"/>
+              <TextBox x:Name="tbCatNewWs" FontFamily="{StaticResource Mono}"/>
+            </DockPanel>
+            <TextBlock x:Name="txtCatNewHint" Style="{StaticResource Small}" Margin="0,4,0,0"/>
+          </StackPanel>
+        </Border>
+
+        <DockPanel Grid.Row="3" Margin="0,12,0,0">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+            <Button x:Name="btnCatDiscard" Style="{StaticResource Btn}" Content="Discard" Margin="0,0,8,0"
+                    ToolTip="Drop every change in the list, in all categories."/>
+            <Button x:Name="btnCatApply" Style="{StaticResource BtnPrimary}" Content="Apply"
+                    ToolTip="Move the elements of every changed row, in all categories. One undo in Revit."/>
+          </StackPanel>
+          <TextBlock x:Name="txtCatPending" FontWeight="SemiBold" VerticalAlignment="Center"/>
+        </DockPanel>
       </Grid>
 
+      <!-- ============== PAGE: REVIEW ============== -->
+      <Grid x:Name="pageRev" Grid.Row="2" Visibility="Collapsed">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+          <ComboBox x:Name="rvWs" Width="300" DockPanel.Dock="Left" FontFamily="{StaticResource Mono}">
+            <ComboBox.ItemTemplate>
+              <DataTemplate>
+                <DockPanel ToolTip="{Binding tip}" Background="Transparent">
+                  <TextBlock DockPanel.Dock="Right" Margin="16,0,0,0" FontFamily="Segoe UI" VerticalAlignment="Center">
+                    <Run Text="{Binding total, Mode=OneWay}" Foreground="{DynamicResource Fg2}"/><Run Text="{Binding sep, Mode=OneWay}" Foreground="{DynamicResource Fg2}"/><Run Text="{Binding bad, Mode=OneWay}" Foreground="{DynamicResource Danger}" FontWeight="SemiBold"/><Run Text="{Binding ok, Mode=OneWay}" Foreground="{DynamicResource Good}" FontWeight="SemiBold"/>
+                  </TextBlock>
+                  <TextBlock Text="{Binding name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                </DockPanel>
+              </DataTemplate>
+            </ComboBox.ItemTemplate>
+          </ComboBox>
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+            <TextBlock Text="Group by" Style="{StaticResource Label}"/>
+            <ComboBox x:Name="rvGroup" Width="160" Margin="0,0,16,0"/>
+            <CheckBox x:Name="rvItemize" Content="Itemize every instance"
+                      ToolTip="Off: elements of the same type, status and group share one row, like a Revit schedule. The buttons act on all of them."/>
+          </StackPanel>
+          <TextBlock x:Name="rvCounts" VerticalAlignment="Center" Margin="16,0,16,0" TextTrimming="CharacterEllipsis">
+            <Run x:Name="rvTotal" Foreground="{DynamicResource Fg2}"/><Run x:Name="rvBad" Foreground="{DynamicResource Danger}" FontWeight="SemiBold"/><Run x:Name="rvOk" Foreground="{DynamicResource Good}" FontWeight="SemiBold"/>
+          </TextBlock>
+        </DockPanel>
+
+        <Border Grid.Row="1" Style="{StaticResource CardBox}" Padding="1">
+          <Grid>
+            <DataGrid x:Name="rvGrid">
+              <DataGrid.RowStyle>
+                <Style TargetType="DataGridRow">
+                  <Setter Property="Background" Value="{Binding bg}"/>
+                  <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
+                  <Style.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Setter Property="Background" Value="{DynamicResource Hover}"/>
+                    </Trigger>
+                    <Trigger Property="IsSelected" Value="True">
+                      <Setter Property="Background" Value="{DynamicResource Select}"/>
+                    </Trigger>
+                  </Style.Triggers>
+                </Style>
+              </DataGrid.RowStyle>
+              <DataGrid.ContextMenu>
+                <ContextMenu Style="{StaticResource MenuLook}">
+                  <MenuItem Header="Expand all groups" Style="{StaticResource MenuRow}"/>
+                  <MenuItem Header="Collapse all groups" Style="{StaticResource MenuRow}"/>
+                </ContextMenu>
+              </DataGrid.ContextMenu>
+              <DataGrid.GroupStyle>
+                <GroupStyle>
+                  <GroupStyle.ContainerStyle>
+                    <Style TargetType="GroupItem">
+                      <Setter Property="Template">
+                        <Setter.Value>
+                          <ControlTemplate TargetType="GroupItem">
+                            <!-- own header: Revit's loaded styles turn a stock Expander white -->
+                            <DockPanel Background="{DynamicResource Card}">
+                              <Border DockPanel.Dock="Top" Background="{DynamicResource Bg}"
+                                      BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1">
+                                <ToggleButton x:Name="tg" IsChecked="{Binding Name.is_open, Mode=TwoWay}" Cursor="Hand" FocusVisualStyle="{x:Null}"
+                                              HorizontalContentAlignment="Stretch">
+                                  <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                      <Border Background="Transparent" Padding="12,6">
+                                        <StackPanel Orientation="Horizontal">
+                                          <TextBlock x:Name="arrow" Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10"
+                                                     Foreground="{DynamicResource Fg2}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                                          <ContentPresenter VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                      </Border>
+                                      <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="False">
+                                          <Setter TargetName="arrow" Property="Text" Value="&#xE76C;"/>
+                                        </Trigger>
+                                      </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                  </ToggleButton.Template>
+                                  <TextBlock FontWeight="SemiBold" Foreground="{DynamicResource Fg}">
+                                    <Run Text="{Binding Name.name, Mode=OneWay}"/><Run Text="   "/><Run Text="{Binding Name.count, Mode=OneWay}" Foreground="{DynamicResource Fg2}" FontWeight="Normal"/>
+                                  </TextBlock>
+                                </ToggleButton>
+                              </Border>
+                              <ItemsPresenter x:Name="items"/>
+                            </DockPanel>
+                            <ControlTemplate.Triggers>
+                              <Trigger SourceName="tg" Property="IsChecked" Value="False">
+                                <Setter TargetName="items" Property="Visibility" Value="Collapsed"/>
+                              </Trigger>
+                            </ControlTemplate.Triggers>
+                          </ControlTemplate>
+                        </Setter.Value>
+                      </Setter>
+                    </Style>
+                  </GroupStyle.ContainerStyle>
+                </GroupStyle>
+              </DataGrid.GroupStyle>
+              <DataGrid.Columns>
+                <DataGridTextColumn Header="Element" Binding="{Binding label}" Width="2.2*" ElementStyle="{StaticResource CellText}" CanUserSort="False"/>
+                <DataGridTextColumn Header="Category" Binding="{Binding category}" Width="1.1*" ElementStyle="{StaticResource CellText}" CanUserSort="False"/>
+                <DataGridTextColumn Header="Level" Binding="{Binding level}" Width="0.9*" ElementStyle="{StaticResource CellText}" CanUserSort="False"/>
+                <DataGridTextColumn Header="Filter" Binding="{Binding filter}" Width="1.1*" ElementStyle="{StaticResource CellText}" CanUserSort="False"/>
+                <DataGridTemplateColumn Header="Workset" Width="1.2*" Visibility="Collapsed" CanUserSort="False">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <TextBlock Text="{Binding ws_name}" FontFamily="{StaticResource Mono}" TextTrimming="CharacterEllipsis" ToolTip="{Binding ws_name}" VerticalAlignment="Center"/>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="Target workset" Width="1.2*" CanUserSort="False">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <TextBlock Text="{Binding target}" FontFamily="{StaticResource Mono}" TextTrimming="CharacterEllipsis" ToolTip="{Binding target}" VerticalAlignment="Center"/>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTextColumn Header="Id" Binding="{Binding eid}" Width="84" ElementStyle="{StaticResource CellText}" CanUserSort="False"/>
+                <DataGridTextColumn Header="Count" Binding="{Binding count}" Width="72" ElementStyle="{StaticResource CellText}" Visibility="Collapsed" CanUserSort="False"/>
+                <DataGridTemplateColumn Header="Status" Width="130" CanUserSort="False">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <TextBlock Text="{Binding status_text}" Foreground="{Binding status_fg}" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" ToolTip="{Binding status_tip}" VerticalAlignment="Center"/>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+                <DataGridTemplateColumn Header="" Width="88" MinWidth="88" CanUserSort="False" CanUserResize="False">
+                  <DataGridTemplateColumn.CellTemplate>
+                    <DataTemplate>
+                      <Button Style="{StaticResource BtnSmall}" Content="Show" Tag="{Binding eid}" MinWidth="56" HorizontalAlignment="Left"
+                              ToolTip="Show it in a view: plans first, then sections, elevations and 3D. Press again for the next view."/>
+                    </DataTemplate>
+                  </DataGridTemplateColumn.CellTemplate>
+                </DataGridTemplateColumn>
+              </DataGrid.Columns>
+            </DataGrid>
+            <TextBlock x:Name="rvLoading" Text="Reading the model..." Style="{StaticResource Hint}"
+                       HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+          </Grid>
+        </Border>
+
+        <DockPanel Grid.Row="2" Margin="0,12,0,0">
+          <Button x:Name="rvSelect" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Select in Revit"
+                  ToolTip="Select the elements in Revit to use Revit's own tools on them."/>
+          <StackPanel Orientation="Horizontal">
+            <Button x:Name="rvMoveCorrect" Style="{StaticResource BtnPrimary}" Content="Move to target" Margin="0,0,8,0"
+                    ToolTip="Move the selected red elements to their target workset."/>
+            <Button x:Name="rvApprove" Style="{StaticResource Btn}" Content="Approve" Margin="0,0,8,0"
+                    ToolTip="Let the selected elements stay where they are. They turn green and are not reported again. Shared with the team on sync."/>
+            <Button x:Name="rvUnapprove" Style="{StaticResource Btn}" Content="Revoke approval"
+                    ToolTip="Green elements turn red again."/>
+            <Border Style="{StaticResource VRule}"/>
+            <TextBlock Text="Move to" Style="{StaticResource Label}"/>
+            <ComboBox x:Name="rvMoveToWs" Width="220" Margin="0,0,8,0" FontFamily="{StaticResource Mono}"/>
+            <Button x:Name="rvMoveTo" Style="{StaticResource Btn}" Content="Move"
+                    ToolTip="Move the selected elements to this workset and approve them there, whatever their filter says."/>
+            <!-- "+ New workset..." in the Move to list: name it here -->
+            <StackPanel x:Name="rvNewWs" Orientation="Horizontal" Visibility="Collapsed">
+              <TextBox x:Name="rvNewWsName" Width="220" FontFamily="{StaticResource Mono}"
+                       ToolTip="The new workset's name. Visible in all views, not claimed, not made active."/>
+              <Button x:Name="rvNewWsOk" Style="{StaticResource Btn}" Content="Create" Margin="8,0,0,0"/>
+              <Button x:Name="rvNewWsCancel" Style="{StaticResource Btn}" Content="Cancel" Margin="8,0,0,0"/>
+            </StackPanel>
+          </StackPanel>
+        </DockPanel>
+      </Grid>
+
+      <!-- ============== PAGE: WORKSET FILTERS (laid out like Revit's Filters dialog) ============== -->
+      <Grid x:Name="pageFlt" Grid.Row="2" Visibility="Collapsed">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="*"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="232"/>
+          <ColumnDefinition Width="16"/>
+          <ColumnDefinition Width="232"/>
+          <ColumnDefinition Width="16"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- Filters -->
+        <Border Grid.Column="0" Style="{StaticResource CardBox}" Padding="12">
+          <DockPanel>
+            <TextBlock DockPanel.Dock="Top" Text="Filters" Style="{StaticResource Head}" Margin="0,0,0,2"/>
+            <TextBlock DockPanel.Dock="Top" Style="{StaticResource Small}" Margin="0,0,0,8"
+                       Text="The first filter that matches decides the workset."/>
+            <StackPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+              <StackPanel Orientation="Horizontal">
+                <Button x:Name="btnFltNew" Style="{StaticResource BtnIcon}" Content="&#xE710;" ToolTip="New" Margin="0,0,4,0"/>
+                <Button x:Name="btnFltDup" Style="{StaticResource BtnIcon}" Content="&#xE8C8;" ToolTip="Duplicate" Margin="0,0,4,0"/>
+                <Button x:Name="btnFltRename" Style="{StaticResource BtnIcon}" Content="&#xE8AC;" ToolTip="Rename (F2)" Margin="0,0,4,0"/>
+                <Button x:Name="btnFltDelete" Style="{StaticResource BtnIcon}" Content="&#xE74D;" ToolTip="Delete" Margin="0,0,12,0"/>
+                <Button x:Name="btnFltUp" Style="{StaticResource BtnIcon}" Content="&#xE74A;" ToolTip="Move up" Margin="0,0,4,0"/>
+                <Button x:Name="btnFltDown" Style="{StaticResource BtnIcon}" Content="&#xE74B;" ToolTip="Move down"/>
+              </StackPanel>
+              <Button x:Name="btnFltApplyAll" Style="{StaticResource BtnAccent}" Content="Apply to model..." Margin="0,8,0,0" HorizontalAlignment="Stretch">
+                <Button.ToolTip><ToolTip MaxWidth="320"><TextBlock TextWrapping="Wrap" Text="Filters sort new elements as you place them. This also runs them on the elements already in the model. You see how many move and confirm first. Elements checked out by others are skipped."/></ToolTip></Button.ToolTip>
+              </Button>
+            </StackPanel>
+            <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+              <TextBox x:Name="tbFltSearch" Padding="8,0,30,0"
+                       ToolTip="Filter the list by name or workset. In the list, type a letter to jump to it."/>
+              <TextBlock x:Name="phFlt" Text="Search filters" IsHitTestVisible="False" Margin="11,0,0,0"
+                         VerticalAlignment="Center" Foreground="{DynamicResource Fg2}" TextTrimming="CharacterEllipsis"/>
+              <Button x:Name="btnFltClear" Style="{StaticResource BtnClear}" Visibility="Collapsed"/>
+            </Grid>
+            <Grid>
+              <ListBox x:Name="lstFlt" IsTextSearchEnabled="False"/>
+              <TextBlock x:Name="txtFltNone" Style="{StaticResource Hint}" Margin="8,4,8,0" Visibility="Collapsed"
+                         Text="No filters yet."/>
+            </Grid>
+          </DockPanel>
+        </Border>
+
+        <!-- Categories -->
+        <Border Grid.Column="2" Style="{StaticResource CardBox}" Padding="12">
+          <DockPanel x:Name="pnlFltCats">
+            <TextBlock DockPanel.Dock="Top" Text="Categories" Style="{StaticResource Head}" Margin="0,0,0,2"/>
+            <TextBlock x:Name="txtFltCatsHint" DockPanel.Dock="Top" Style="{StaticResource Small}" Margin="0,0,0,8"/>
+            <DockPanel x:Name="rowFltDisc" DockPanel.Dock="Top" Margin="0,0,0,8">
+              <TextBlock Text="Filter list" Style="{StaticResource Label}"/>
+              <ComboBox x:Name="cbFltDisc"/>
+            </DockPanel>
+            <Grid x:Name="rowFltCatSearch" DockPanel.Dock="Top" Margin="0,0,0,8">
+              <TextBox x:Name="tbFltCatSearch" Padding="8,0,30,0"/>
+              <TextBlock x:Name="phFltCat" Text="Search categories" IsHitTestVisible="False" Margin="11,0,0,0"
+                         VerticalAlignment="Center" Foreground="{DynamicResource Fg2}" TextTrimming="CharacterEllipsis"/>
+              <Button x:Name="btnFltCatClear" Style="{StaticResource BtnClear}" Visibility="Collapsed"/>
+            </Grid>
+            <CheckBox x:Name="chkFltUsed" DockPanel.Dock="Top" Content="Used in model only" Margin="0,0,0,8"
+                      ToolTip="List only categories that have elements in this model. Checked categories always stay listed."/>
+            <CheckBox x:Name="chkFltHide" DockPanel.Dock="Top" Content="Hide unchecked categories" Margin="0,0,0,8"/>
+            <StackPanel x:Name="rowFltCheck" DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,8,0,0">
+              <Button x:Name="btnFltAll" Style="{StaticResource Btn}" Content="Check all" Margin="0,0,8,0"/>
+              <Button x:Name="btnFltNone" Style="{StaticResource Btn}" Content="Check none"/>
+            </StackPanel>
+            <Border BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="6" Padding="2">
+              <ListBox x:Name="lstFltCats" ItemContainerStyle="{StaticResource CheckRow}" SelectionMode="Extended"
+                       IsTextSearchEnabled="False"/>
+            </Border>
+          </DockPanel>
+        </Border>
+
+        <!-- Filter rules -->
+        <Border Grid.Column="4" Style="{StaticResource CardBox}" Padding="12">
+          <DockPanel x:Name="pnlFltRules">
+            <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="0,0,0,12">
+              <RadioButton x:Name="tabFltRules" Style="{StaticResource Tab}" GroupName="fltTab" Content="Filter rules" IsChecked="True"
+                           ToolTip="Match elements by parameter rules, like Revit's view filters."/>
+              <RadioButton x:Name="tabFltTypes" Style="{StaticResource Tab}" GroupName="fltTab" Content="Types"
+                           ToolTip="Match exact types of the checked categories instead."/>
+            </StackPanel>
+            <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
+              <Border Style="{StaticResource Rule}" Margin="0,0,0,12"/>
+              <DockPanel>
+                <TextBlock Text="Target workset" Style="{StaticResource Label}" Foreground="{DynamicResource Fg}" FontWeight="SemiBold" Margin="0,0,12,0"/>
+                <Grid>
+                  <ComboBox x:Name="cbFltWs" Style="{StaticResource ComboTarget}"
+                            ToolTip="Where this filter puts its elements. Change it any time."/>
+                  <DockPanel x:Name="pnlNewWs" Visibility="Collapsed">
+                    <Button x:Name="btnNewWsCancel" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Cancel" Margin="8,0,0,0"/>
+                    <Button x:Name="btnNewWsOk" DockPanel.Dock="Right" Style="{StaticResource BtnPrimary}" Content="Create" Margin="8,0,0,0"/>
+                    <TextBox x:Name="tbNewWs" FontFamily="{StaticResource Mono}"/>
+                  </DockPanel>
+                </Grid>
+              </DockPanel>
+              <TextBlock x:Name="txtNewWsHint" Style="{StaticResource Small}" Margin="0,4,0,0" Visibility="Collapsed"/>
+              <Border x:Name="pnlFltSuggest" Visibility="Collapsed" Margin="0,8,0,0" Padding="8" CornerRadius="6" Background="{DynamicResource AccentSoft}">
+                <DockPanel>
+                  <Button x:Name="btnFltUseSuggest" DockPanel.Dock="Right" Style="{StaticResource BtnPrimary}" Content="Accept" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                  <TextBlock x:Name="txtFltSuggest" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                </DockPanel>
+              </Border>
+              <DockPanel Margin="0,8,0,0">
+                <Button x:Name="btnFltMoveThis" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Apply..." Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"
+                        ToolTip="Move the placed elements this filter decides to its workset. You confirm first."/>
+                <TextBlock x:Name="txtFltMatch" Style="{StaticResource Hint}" VerticalAlignment="Center"/>
+              </DockPanel>
+              <TextBlock x:Name="txtFltWarn" TextWrapping="Wrap" Margin="0,8,0,0" Foreground="{DynamicResource WarnFg}" Visibility="Collapsed"/>
+            </StackPanel>
+            <Grid>
+              <ScrollViewer x:Name="svRules" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="pnlRules" Margin="0,0,8,0"/>
+              </ScrollViewer>
+              <DockPanel x:Name="pnlTypes" Visibility="Collapsed">
+                <Border x:Name="pnlTypesNotice" DockPanel.Dock="Top" Padding="12" CornerRadius="6" Margin="0,0,0,12"
+                        Background="{DynamicResource AccentSoft}" Visibility="Collapsed">
+                  <StackPanel>
+                    <TextBlock TextWrapping="Wrap"
+                               Text="Types matches exact types of the checked categories. The filter rules are kept but switched off while this tab is in use."/>
+                    <DockPanel Margin="0,12,0,0">
+                      <Button x:Name="btnTypesOk" DockPanel.Dock="Right" Style="{StaticResource BtnPrimary}" Content="OK" Margin="8,0,0,0"/>
+                      <CheckBox x:Name="chkTypesNoAgain" Content="Don't show again"/>
+                    </DockPanel>
+                  </StackPanel>
+                </Border>
+                <DockPanel x:Name="pnlTypesBody">
+                  <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <TextBox x:Name="tbTypeSearch" Padding="8,0,30,0"/>
+                    <TextBlock x:Name="phType" Text="Search types" IsHitTestVisible="False" Margin="11,0,0,0"
+                               VerticalAlignment="Center" Foreground="{DynamicResource Fg2}"/>
+                    <Button x:Name="btnTypeClear" Style="{StaticResource BtnClear}" Visibility="Collapsed"/>
+                  </Grid>
+                  <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <StackPanel x:Name="rowTypeCheck" DockPanel.Dock="Right" Orientation="Horizontal">
+                      <Button x:Name="btnTypeAll" Style="{StaticResource Btn}" Content="Check all" Margin="0,0,8,0"/>
+                      <Button x:Name="btnTypeNone" Style="{StaticResource Btn}" Content="Check none"/>
+                    </StackPanel>
+                    <CheckBox x:Name="chkTypeUsed" Content="Used types only" IsChecked="True"/>
+                  </DockPanel>
+                  <TextBlock x:Name="txtTypesHint" DockPanel.Dock="Top" Style="{StaticResource Small}" Margin="0,0,0,8"/>
+                  <Border BorderBrush="{DynamicResource Line}" BorderThickness="1" CornerRadius="6" Padding="2">
+                    <ListBox x:Name="lstFltTypes" ItemContainerStyle="{StaticResource CheckRow}" SelectionMode="Extended"
+                             IsTextSearchEnabled="False"/>
+                  </Border>
+                </DockPanel>
+              </DockPanel>
+            </Grid>
+          </DockPanel>
+        </Border>
+
+        <!-- save -->
+        <DockPanel Grid.Row="1" Grid.ColumnSpan="5" Margin="0,12,0,0">
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+            <Button x:Name="btnRevertFlt" Style="{StaticResource Btn}" Content="Revert" Margin="0,0,8,0"
+                    ToolTip="Drop the changes that are not saved yet."/>
+            <Button x:Name="btnSaveFlt" Style="{StaticResource BtnPrimary}" Content="Save"
+                    ToolTip="Save the filters. The watcher uses them at once; sync to share them."/>
+          </StackPanel>
+          <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+            <TextBlock x:Name="txtFltStatus" FontWeight="SemiBold" VerticalAlignment="Center"/>
+            <Button x:Name="btnFltUseAll" Style="{StaticResource Btn}" Content="Accept suggestions" Margin="12,0,0,0" Visibility="Collapsed">
+              <Button.ToolTip><ToolTip MaxWidth="320"><TextBlock TextWrapping="Wrap" Text="Every filter without a workset gets its suggested one. Nothing changes in the model until you save."/></ToolTip></Button.ToolTip>
+            </Button>
+          </StackPanel>
+        </DockPanel>
+      </Grid>
+
+      <!-- ============== PAGE: ACTIVITY ============== -->
+      <Border x:Name="pageAct" Grid.Row="2" Visibility="Collapsed" Style="{StaticResource CardBox}" Padding="1">
+        <DataGrid x:Name="gridAct" SelectionMode="Single">
+          <DataGrid.Columns>
+            <DataGridTextColumn Header="When" Binding="{Binding when}" Width="140" ElementStyle="{StaticResource CellText}"/>
+            <DataGridTextColumn Header="Who" Binding="{Binding who}" Width="150" ElementStyle="{StaticResource CellText}"/>
+            <DataGridTextColumn Header="What" Binding="{Binding what}" Width="3*" ElementStyle="{StaticResource CellText}"/>
+            <DataGridTextColumn Header="Model" Binding="{Binding model}" Width="1.2*" ElementStyle="{StaticResource CellText}"/>
+          </DataGrid.Columns>
+        </DataGrid>
+      </Border>
+
       <!-- status line -->
-      <TextBlock x:Name="txtStatus" Grid.Row="3" Style="{StaticResource Hint}" Margin="2,10,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+      <TextBlock x:Name="txtStatus" Grid.Row="3" Style="{StaticResource Hint}" Margin="0,12,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
     </Grid>
   </Grid>
 </Window>

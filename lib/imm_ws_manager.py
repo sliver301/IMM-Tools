@@ -1,74 +1,61 @@
 # -*- coding: utf-8 -*-
-"""IMM Worksets: the Workset Manager window (modal).
+"""IMM Worksets: the Workset Manager window.
 
-Layout: a sidebar with three pages (Worksets, Category mapping, Activity)
-and the model status, and on each page a list on the left with a details
-panel on the right that only shows what you can do with the selection.
+It lives in the watcher (opened through OPEN_WS_MANAGER) and stays open
+while you work in Revit: every model change is handed to the watcher, which
+runs it in Revit's API context. Without the watcher it opens modal.
+
+Layout: a sidebar with the pages (Worksets, Review, Workset filters,
+Activity) and the model status; each page has its title and own tools in
+the header, one message bar, and one status line at the bottom. The look
+comes from imm_ws_theme.xaml, shared with Settings and the notices.
 """
 import os
 import copy
 import json
+import re
 
 import clr
 clr.AddReference('PresentationFramework')
 clr.AddReference('PresentationCore')
 clr.AddReference('WindowsBase')
-from System.Windows import FontWeights, Visibility
+from System import Action
+from System.Windows import Thickness, Visibility
 from System.Windows.Input import Cursors, Key, Mouse
 from System.Windows.Media import BrushConverter, VisualTreeHelper
-from System.Windows.Controls.Primitives import ScrollBar
+from System.Windows.Controls.Primitives import Popup, ScrollBar
 
 from Autodesk.Revit.DB import FilteredElementCollector, ElementWorksetFilter, WorksetId
 from Autodesk.Revit.DB import WorksharingUtils
 
 from pyrevit import forms
 
+import imm_ws_audit as audit
 import imm_ws_common as common
 import imm_ws_core as core
+import imm_ws_filters as wsf
 import imm_ws_store as store
+import imm_ws_theme as theme
+import imm_ws_view
+from imm_ws_bycat import ByCatPage
+from imm_ws_filters_ui import FiltersPage
+from imm_ws_review import ALL_WS, ReviewPage
 
 XAML = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'imm_ws_manager.xaml')
 
 VISIBLE = Visibility.Visible
 HIDDEN = Visibility.Collapsed
 
-DARK_BRUSHES = {
-    'Bg': '#1E2228', 'Side': '#181B20', 'Card': '#2B2F36', 'Line': '#3D434C',
-    'Fg': '#F0F3F6', 'Fg2': '#B3BCC6', 'Accent': '#4C8DFF', 'AccentSoft': '#24324A',
-    'Hover': '#353B44', 'Select': '#2F4466', 'WarnBg': '#3A2A12', 'WarnLine': '#B7791F',
-    'WarnFg': '#F6D9A8', 'WarnButton': '#E8590C', 'Danger': '#FF8A80',
+# claim chip colours: (background, text) theme roles
+CHIPS = {
+    store.STATUS_MINE: ('GoodSoft', 'Good'),
+    store.STATUS_SHARED: ('AccentSoft', 'AccentText'),
+    store.STATUS_OTHERS: ('DangerSoft', 'Danger'),
+    store.STATUS_FREE: ('Hover', 'Muted'),
 }
+# page index -> title (1 was the old Category mapping page)
+PAGES = {0: 'Worksets', 2: 'Activity', 3: 'Workset filters', 4: 'Review', 5: 'By category'}
 
-# claim chip colours (background, text)
-CHIP_LIGHT = {
-    store.STATUS_MINE: ('#E6F4EA', '#1F7A43'),
-    store.STATUS_SHARED: ('#E8F0FE', '#1F4FB8'),
-    store.STATUS_OTHERS: ('#FDECEC', '#B42318'),
-    store.STATUS_FREE: ('#F0F2F5', '#8C959F'),
-}
-CHIP_DARK = {
-    store.STATUS_MINE: ('#1E3A2A', '#7EE2A8'),
-    store.STATUS_SHARED: ('#22324D', '#9EC2FF'),
-    store.STATUS_OTHERS: ('#4A2224', '#FFA8A8'),
-    store.STATUS_FREE: ('#33383F', '#8C959F'),
-}
-# mapping status dots
-DOTS = {'mine': '#1F9D55', 'adopted': '#2F6FEB', 'conflict': '#E8590C',
-        'needed': '#E8590C', 'none': '#D0D5DB', 'never': '#A0A8B0'}
-
-PAGES = [
-    ('Worksets',
-     'Every user workset in this model. Select one to make it active, check it out, '
-     'claim it, rename or delete it.'),
-    ('Category mapping',
-     'Tell the plugin which workset each category belongs to. When you place or paste an '
-     'element, the live watcher puts it on that workset for you.'),
-    ('Activity',
-     'Elements the watcher moved for you, and what teammates did on the worksets you claimed.'),
-]
-
-FILTERS = ['Used in this model', 'Needs a workset', 'All categories', 'Mapped',
-           'From teammates', 'Conflicts', 'Has a suggestion', 'Never moved']
 TEMPLATE_FORMAT = 'IMM worksets mapping'
 
 
@@ -76,72 +63,133 @@ class Row(object):
     pass
 
 
-class ManagerWindow(forms.WPFWindow):
-    def __init__(self, uiapp, start_tab=0):
-        try:
-            # our own Esc handling: clear the selection first, close last
-            forms.WPFWindow.__init__(self, XAML, handle_esc=False)
-        except TypeError:
-            forms.WPFWindow.__init__(self, XAML)
+def plural(n, word):
+    """'1 workset', '3 worksets' (never 'workset(s)')."""
+    try:
+        n = int(n)
+    except Exception:
+        return u'{} {}s'.format(n, word)
+    return u'{} {}{}'.format(n, word, '' if n == 1 else 's')
+
+
+def n_elements(n):
+    return plural(n, 'element')
+
+
+_ELEMENTS_RE = re.compile(r'(\d+) element\(s\)')
+
+
+def fix_plurals(text):
+    """Older log lines were written as 'N element(s)'."""
+    return _ELEMENTS_RE.sub(lambda m: n_elements(m.group(1)), text or '')
+
+
+def _sentence(ex):
+    """A Revit exception as one readable sentence."""
+    text = u' '.join((u'{}'.format(ex) or '').split()).strip()
+    if not text:
+        return u'Revit gave no reason.'
+    return text if text.endswith('.') else text + u'.'
+
+
+class ManagerWindow(FiltersPage, ReviewPage, ByCatPage, forms.WPFWindow):
+    def __init__(self, uiapp, start_tab=0, watcher=None, review_ws=None):
+        # our own Esc handling: clear the selection first, close last
+        forms.WPFWindow.__init__(self, theme.load(XAML), literal_string=True, handle_esc=False)
         self.uiapp = uiapp
         self.doc = uiapp.ActiveUIDocument.Document
         self.me = common.username(self.doc)
         self.dark = common.is_dark_theme()
         self.conv = BrushConverter()
         self._brushes = {}
-        self._apply_theme()
+        self.colors = theme.palette()
         self.dirty = False
         self.allow_close = False
         self.filling = False
-        self.proposals = {}
-        self.map_offset = 0
         self.types_by_cat, self.types = {}, {}
+        self._types_loaded = False
         self.bar_actions = {}
         self.categories = {}
         self.counts = {}
         self.ws_rows = []
         self.all_ws_rows = []
-        self.cat_rows = []
         self.effective, self.sources, self.conflicts, self.claims = {}, {}, {}, {}
         self.work = store.empty_record(self.me)
+        self.after_close = None     # something to do in Revit once the window is closed
+        self._audit = None          # elements on the wrong workset (imm_ws_audit.Audit)
+        self._audit_sig = None
+        # modeless: the window lives in the watcher and you keep working in Revit
+        self.watcher = watcher
+        self.modeless = watcher is not None
+        self.doc_key = common.doc_key(self.doc)
+        self._in_api = False
+        self._closed = False
+        self._away = False
+        self._loaded = not self.modeless
+        self._pending_tab = start_tab
+        self._seen_change = getattr(watcher, 'change_count', 0)
 
         self._wire()
-        self.filling = True
-        self.cbFilter.ItemsSource = FILTERS
-        self.cbFilter.SelectedIndex = 0
-        self.cbDiscipline.ItemsSource = ['All disciplines'] + core.DISCIPLINES
-        self.cbDiscipline.SelectedIndex = 0
-        self.filling = False
+        self._flt_init()
+        self._rv_init(review_ws)
+        self._cat_init()
 
         if not common.eligible(self.doc):
+            self._loaded = True
             self._header()
             self.show_page(0)
             self._disable_all()
-            self.bar('This model is not workshared, so there are no worksets to manage. '
-                     'Open a central model or a local copy of one.')
+            self.bar('This model is not workshared. Open a central model or a local copy of one.',
+                     kind='info')
             return
 
+        if self.modeless:
+            # the window shows now; the model is read right after, in Revit's API context
+            self.status('Reading the model...')
+            self._safe(self._first_load, start_tab)
+        else:
+            self._first_load(start_tab)
+
+    def _first_load(self, start_tab):
         self._busy(True)
         try:
             self.categories = core.mappable_categories(self.doc)
-            self.counts = core.category_counts(self.doc, self.categories)
-            self.types_by_cat, self.types = core.type_inventory(self.doc, self.categories, self.counts)
+            self.counts = self._cached('counts', lambda: core.category_counts(self.doc, self.categories))
             self.reload_model_data()
+            self._auto_filters()
+            self._loaded = True
             self.refresh_all()
         finally:
             self._busy(False)
-        self.show_page(start_tab)
+        self.status('')
+        self.show_page(self._pending_tab if self.modeless else start_tab)
         self._startup_bars()
+        if getattr(self, '_startup_note', None):
+            self.status(self._startup_note)
+
+    def _cached(self, name, compute, extra=None):
+        """A slow reading of the model, kept in the watcher until the model
+        changes: opening the Manager again is then quick."""
+        w = self.watcher
+        if w is None:
+            return compute()
+        cache = getattr(w, 'ui_cache', None)
+        if cache is None:
+            cache = w.ui_cache = {}
+        key = (self.doc_key, name, extra)
+        hit = cache.get(key)
+        now = getattr(w, 'change_count', None)
+        if hit is not None and now is not None and hit[0] == now:
+            return hit[1]
+        value = compute()
+        if len(cache) > 40:
+            cache.clear()
+        cache[key] = (now, value)
+        return value
 
     # ------------------------------------------------------------------
     # setup
     # ------------------------------------------------------------------
-    def _apply_theme(self):
-        if not self.dark:
-            return
-        for key, value in DARK_BRUSHES.items():
-            self.Resources[key] = self.conv.ConvertFromString(value)
-
     def brush(self, hex_color):
         b = self._brushes.get(hex_color)
         if b is None:
@@ -161,43 +209,34 @@ class ManagerWindow(forms.WPFWindow):
             ('btnClaim', self.on_claim), ('btnShare', self.on_share), ('btnUnclaim', self.on_unclaim),
             ('btnRefresh', self.on_refresh), ('btnNameOk', self.on_name_ok),
             ('btnNameCancel', self.on_name_cancel),
-            ('btnAuto', self.on_auto),
-            ('btnApplyProposals', self.on_apply_proposals), ('btnAcceptSuggest', self.on_accept_one),
             ('btnImport', self.on_import), ('btnExport', self.on_export),
-            ('btnClearMap', self.on_clear_map),
-            ('btnKeepMine', self.on_keep_mine), ('btnUseTheirs', self.on_use_theirs),
-            ('btnSaveMap', self.on_save_map), ('btnRevertMap', self.on_revert_map),
-            ('btnActRefresh', self.on_act_refresh), ('btnScan', self.on_scan),
-            ('btnActClear', self.on_act_clear), ('btnClose', self.on_close),
+            ('btnScan', self.on_scan),
+            ('btnActClear', self.on_act_clear),
             ('btnWarnYes', self.on_bar_yes), ('btnWarnAlt', self.on_bar_alt),
             ('btnWarnNo', self.on_bar_no),
+            ('btnShow3D', self.on_show_3d), ('btnReview', self.on_review),
         ]
         for name, handler in pairs:
             getattr(self, name).Click += handler
         self.navWs.Checked += lambda s, e: self.show_page(0)
-        self.navMap.Checked += lambda s, e: self.show_page(1)
+        self.Activated += self.on_back
+        self.Deactivated += self.on_away
+        self.Closed += self.on_closed
         self.navAct.Checked += lambda s, e: self.show_page(2)
         self.tbWsSearch.TextChanged += self.on_ws_search
         self.btnWsClear.Click += lambda s, e: self._clear_box(self.tbWsSearch)
-        self.btnMapClear.Click += lambda s, e: self._clear_box(self.tbSearch)
         self.PreviewKeyDown += self.on_key
         self.Loaded += lambda s, e: self._theme_scrollbars()
         self.gridWs.SelectionChanged += lambda s, e: self.update_ws_detail()
-        self.tbSearch.TextChanged += self.on_map_search
-        self.cbFilter.SelectionChanged += lambda s, e: self._refill_map()
-        self.cbDiscipline.SelectionChanged += lambda s, e: self._refill_map()
-        self.chkTypes.Click += lambda s, e: self._refill_map()
-        self.gridMap.SelectionChanged += lambda s, e: self.update_cat_detail()
-        self.cbMapTo.SelectionChanged += self.on_map_to_changed
-        self.chkNever.Click += self.on_never_clicked
         self.chkDeleteElements.Checked += lambda s, e: self._move_enabled(False)
         self.chkDeleteElements.Unchecked += lambda s, e: self._move_enabled(True)
         self.tbName.KeyDown += self.on_name_key
         self.Closing += self.on_closing
 
     def _disable_all(self):
-        for name in ('btnNew', 'btnSync', 'btnRelinquish', 'btnAuto', 'btnImport',
-                     'btnExport', 'btnSaveMap', 'btnRevertMap', 'btnScan', 'navMap'):
+        for name in ('btnNew', 'btnSync', 'btnRelinquish', 'btnImport',
+                     'btnExport', 'btnSaveFlt', 'btnRevertFlt', 'btnScan', 'navFlt',
+                     'navRev', 'navCat', 'btnShow3D', 'btnReview'):
             getattr(self, name).IsEnabled = False
 
     def _busy(self, on):
@@ -205,6 +244,24 @@ class ManagerWindow(forms.WPFWindow):
 
     def status(self, text):
         self.txtStatus.Text = text or ''
+
+    def _progress(self, text):
+        """Status for a long Revit call: paint it now, before Revit blocks
+        the window (a sync can take a minute)."""
+        self.status(text)
+        try:
+            from System import Action
+            from System.Windows.Threading import DispatcherPriority
+            self.Dispatcher.Invoke(DispatcherPriority.Background, Action(lambda: None))
+        except Exception:
+            pass
+
+    def _to_front(self):
+        """Revit's sync progress dialog pushes this window behind Revit."""
+        try:
+            self.Activate()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------------
     # search boxes and keyboard
@@ -217,10 +274,6 @@ class ManagerWindow(forms.WPFWindow):
     def on_ws_search(self, sender, args):
         self._search_chrome(self.tbWsSearch, self.phWs, self.btnWsClear)
         self.fill_ws_grid()
-
-    def on_map_search(self, sender, args):
-        self._search_chrome(self.tbSearch, self.phMap, self.btnMapClear)
-        self._refill_map()
 
     def _clear_box(self, box):
         box.Text = ''
@@ -244,26 +297,75 @@ class ManagerWindow(forms.WPFWindow):
                 pass
 
     def _page(self):
-        if self.pageMap.Visibility == VISIBLE:
-            return 1
+        if self.pageCat.Visibility == VISIBLE:
+            return 5
+        if self.pageRev.Visibility == VISIBLE:
+            return 4
         if self.pageAct.Visibility == VISIBLE:
             return 2
+        if self.pageFlt.Visibility == VISIBLE:
+            return 3
         return 0
 
     def on_key(self, sender, args):
         """Esc: the first press unselects whatever is selected, the next
-        press closes the window. With nothing selected, Esc closes."""
+        press closes the window. With nothing selected, Esc closes.
+        F5 reads the model again."""
+        if args.Key == Key.F5:
+            args.Handled = True
+            self.on_refresh(None, None)
+            return
         if args.Key != Key.Escape:
             return
-        for combo in (self.cbFilter, self.cbDiscipline, self.cbMapTo, self.cbMoveTo):
+        if self.rvNewWs.Visibility == VISIBLE:
+            args.Handled = True
+            self._rv_new_ws_hide()
+            return
+        if self.catNewWs.Visibility == VISIBLE:
+            args.Handled = True
+            self._cat_new_hide()
+            return
+        if self.popCats.IsOpen:
+            args.Handled = True
+            self.popCats.IsOpen = False
+            return
+        if self._flt_renaming or self.pnlNewWs.Visibility == VISIBLE:
+            # Esc inside a name box cancels just that box
+            args.Handled = True
+            if self._flt_renaming:
+                self._flt_end_rename(False)
+            else:
+                self._new_ws_hide()
+            return
+        for combo in (self.cbMoveTo, self.cbFltDisc, self.cbFltWs, self.rvWs, self.rvGroup, self.rvMoveToWs):
             if combo.IsDropDownOpen:
                 return
+        if isinstance(args.OriginalSource, Popup) or self._open_combo_in(self.pnlRules):
+            return
         args.Handled = True
         page = self._page()
         if self.pnlName.Visibility == VISIBLE:
             self.pnlName.Visibility = HIDDEN
             return
-        grid = (self.gridWs, self.gridMap, self.gridAct)[page]
+        if page == 3:
+            if self._flt_renaming:
+                self._flt_end_rename(False)
+                return
+            if self.pnlNewWs.Visibility == VISIBLE:
+                self._new_ws_hide()
+                return
+            if self.lstFltCats.SelectedItems.Count:
+                self.lstFltCats.UnselectAll()
+                return
+            if self._flt_edit_id is not None:
+                self._flt_toggle_edit(self._flt_edit_id)   # leave edit mode first
+                return
+            if self.lstFlt.SelectedItem is not None:
+                self.lstFlt.SelectedItem = None
+                return
+            self.Close()
+            return
+        grid = {2: self.gridAct, 4: self.rvGrid, 5: self.catGrid}.get(page, self.gridWs)
         if grid.SelectedItems.Count:
             grid.UnselectAll()
             return
@@ -272,12 +374,44 @@ class ManagerWindow(forms.WPFWindow):
     # ------------------------------------------------------------------
     # pages
     # ------------------------------------------------------------------
+    def _open_combo_in(self, root):
+        from System.Windows.Controls import ComboBox
+        stack = [root]
+        while stack:
+            el = stack.pop()
+            if isinstance(el, ComboBox) and el.IsDropDownOpen:
+                return True
+            try:
+                n = VisualTreeHelper.GetChildrenCount(el)
+            except Exception:
+                n = 0
+            for i in range(n):
+                stack.append(VisualTreeHelper.GetChild(el, i))
+        return False
+
     def show_page(self, index):
-        index = max(0, min(2, int(index or 0)))
-        pages = (self.pageWs, self.pageMap, self.pageAct)
-        navs = (self.navWs, self.navMap, self.navAct)
+        # checking a nav button below fires its Checked event, which calls
+        # show_page again: once is enough
+        if getattr(self, '_in_show_page', False):
+            return
+        self._in_show_page = True
+        try:
+            self._show_page(index)
+        finally:
+            self._in_show_page = False
+
+    def _show_page(self, index):
+        index = max(0, min(5, int(index or 0)))
+        if index == 1:
+            index = 3   # the old Category mapping page: its job is done by the category filters
+        if not self._loaded:
+            self._pending_tab = index     # shown once the model is read
+            return
+        pages = (self.pageWs, None, self.pageAct, self.pageFlt, self.pageRev, self.pageCat)
+        navs = (self.navWs, None, self.navAct, self.navFlt, self.navRev, self.navCat)
         for i, page in enumerate(pages):
-            page.Visibility = VISIBLE if i == index else HIDDEN
+            if page is not None:
+                page.Visibility = VISIBLE if i == index else HIDDEN
         if not navs[index].IsChecked:
             navs[index].IsChecked = True
         try:
@@ -285,15 +419,43 @@ class ManagerWindow(forms.WPFWindow):
             self._theme_scrollbars()
         except Exception:
             pass
-        title, hint = PAGES[index]
-        self.txtPageTitle.Text = title
-        self.txtPageHint.Text = hint
+        if getattr(self, '_page_shown', None) != index:
+            self.status('')
+        self._page_shown = index
+        if index == 0 and common.eligible(self.doc) and self._audit_key() != self._audit_sig:
+            self.fill_ws_grid()
+        self.txtPageTitle.Text = PAGES[index]
+        # each page's own tools sit in the header
+        self.pnlTbWs.Visibility = VISIBLE if index == 0 else HIDDEN
+        self.pnlTemplate.Visibility = VISIBLE if index == 3 else HIDDEN
+        self.pnlTbAct.Visibility = VISIBLE if index == 2 else HIDDEN
+        self.pnlTbCat.Visibility = VISIBLE if index == 5 else HIDDEN
+        if index == 5:
+            self._cat_page_shown()
+        if index == 3:
+            self._flt_page_shown()
+        if index == 4:
+            self._rv_page_shown()
 
     # ------------------------------------------------------------------
     # message bar
     # ------------------------------------------------------------------
+    # message bar looks: (background, border, text) theme roles
+    BAR_KINDS = {
+        'info': ('AccentSoft', 'Accent', 'Fg'),
+        'warn': ('WarnBg', 'WarnLine', 'WarnFg'),
+        'danger': ('DangerSoft', 'Danger', 'Fg'),
+    }
+
     def bar(self, text, yes=None, yes_text='OK', alt=None, alt_text=None,
-            no_text='Dismiss', extra=False):
+            no_text='Dismiss', extra=False, kind='warn', destructive=False):
+        """One message at a time above the page. kind: info, warn or danger
+        (an error). destructive: the main button deletes something."""
+        bg, line, fg = self.BAR_KINDS.get(kind, self.BAR_KINDS['warn'])
+        self.barWarn.SetResourceReference(self.barWarn.BackgroundProperty, bg)
+        self.barWarn.SetResourceReference(self.barWarn.BorderBrushProperty, line)
+        self.txtWarn.SetResourceReference(self.txtWarn.ForegroundProperty, fg)
+        self.btnWarnYes.Style = self.FindResource('BtnDanger' if destructive else 'BtnPrimary')
         self.txtWarn.Text = text
         self.bar_actions = {'yes': yes, 'alt': alt}
         self.btnWarnYes.Content = yes_text
@@ -325,49 +487,140 @@ class ManagerWindow(forms.WPFWindow):
         self.hide_bar()
 
     def _safe(self, func, *a):
+        """Run func, showing any error in the message bar. Modeless, it runs
+        in Revit's API context (through the watcher), a moment later."""
+        if self.modeless and not self._in_api:
+            self._busy(True)
+            self.watcher.queue_api(lambda uiapp: self._run_api(func, a))
+            return None
+        return self._run(func, a)
+
+    def _run(self, func, a):
         self._busy(True)
         try:
             return func(*a)
         except Exception as ex:
-            self.bar(str(ex).strip() or 'Something went wrong.')
+            self.bar(_sentence(ex), kind='danger')
         finally:
             self._busy(False)
+
+    def _run_api(self, func, a):
+        if self._closed:
+            self._busy(False)
+            return
+        self._in_api = True
+        try:
+            self._run(func, a)
+        finally:
+            self._in_api = False
+            # our own changes: no need to read the model again when you come back
+            self._seen_change = getattr(self.watcher, 'change_count', 0)
+
+    # ------------------------------------------------------------------
+    # modeless: keep up with what you do in Revit
+    # ------------------------------------------------------------------
+    def on_away(self, sender, args):
+        self._away = True
+
+    def on_back(self, sender, args):
+        """Back from Revit: read again what changed there."""
+        if not self._away:
+            return
+        self._away = False
+        if not (self.modeless and self._loaded) or self._closed:
+            return
+        if getattr(self.watcher, 'change_count', 0) == self._seen_change:
+            self._safe(self._header)      # the active workset can change without a model change
+            return
+        self._safe(self._auto_refresh)
+
+    def _auto_refresh(self):
+        self._seen_change = getattr(self.watcher, 'change_count', 0)
+        if self.dirty:
+            # unsaved filter edits stay as they are; the rest is read again
+            self.records = store.read_all(self.doc)
+            self._forget_audit()
+            self.recompute()
+            self._header()
+            self.fill_ws_grid()
+            self.fill_activity()
+        else:
+            self.reload_model_data()
+            self.refresh_all()
+            if self._page() == 3:
+                self._flt_page_shown()
+        if self._page() == 4:
+            self._rv_load(self.rv_ws)
+        else:
+            self.rv_stale = True
+        if self._page() == 5:
+            self._cat_load()          # changes waiting for Apply stay
+        else:
+            self.cat_stale = True
+        self.status('Updated with the changes made in Revit.')
+
+    def on_closed(self, sender, args):
+        self._closed = True
+        try:
+            self.rv_timer.Stop()
+        except Exception:
+            pass
+        try:
+            if self.watcher is not None and getattr(self.watcher, 'manager', None) is self:
+                self.watcher.manager = None
+        except Exception:
+            pass
 
     def _startup_bars(self):
         if not common.watcher_running():
             error = common.watcher_error().strip().splitlines()
             reason = error[-1] if error else 'it did not start in this Revit session'
-            self.bar('The live watcher is not running ({}). Close and reopen Revit to start it. '
-                     'Everything in this window still works.'.format(reason))
+            self.bar(u'The live watcher is not running ({}). Restart Revit to start it; '
+                     u'this window works without it.'.format(reason))
             return
-        open_conflicts = [c for c, info in self.conflicts.items() if info.get('new')]
-        if open_conflicts:
-            self.bar('{} categories are mapped to a different workset by a teammate. '
-                     'Decide which one to keep.'.format(len(open_conflicts)),
-                     yes=self._show_conflicts, yes_text='Show me')
-            return
-        if not self.effective and self._needs_workset():
-            self.bar('No categories are mapped yet, so the watcher has nothing to do. '
-                     'Start on the Category mapping page; it can suggest a mapping for you.',
-                     yes=self._show_mapping, yes_text='Open Category mapping')
-
-    def _show_conflicts(self):
-        self.show_page(1)
-        self.cbFilter.SelectedIndex = FILTERS.index('Conflicts')
-
-    def _show_mapping(self):
-        self.show_page(1)
+        if not [f for f in self.filters if f.get('ws') is not None]:
+            self.bar('No workset filter has a workset yet, so new elements are not sorted.',
+                     yes=lambda: self.show_page(3), yes_text='Open filters', kind='info')
 
     # ------------------------------------------------------------------
     # data
     # ------------------------------------------------------------------
     def reload_model_data(self):
+        self._forget_audit()
         self.records = store.read_all(self.doc)
         mine = self.records.get(self.me) or store.empty_record(self.me)
         self.saved = copy.deepcopy(mine)
         self.work = copy.deepcopy(mine)
         self.dirty = False
         self.recompute()
+        self._flt_load()
+
+    def _auto_filters(self):
+        """Add a filter for each category new to the model and save them
+        right away (they are the default, so they should not nag)."""
+        first_merge = not self.work.get('merged_map') and bool(self.effective)
+        try:
+            merged = self._flt_merge_mapping()
+            added = self._flt_auto_add()
+        except Exception:
+            return
+        if not (added or merged or first_merge):
+            return
+        notes = []
+        if merged:
+            notes.append(u'Turned your category mapping into workset filters ({} changed).'.format(
+                plural(merged, 'filter')))
+        if added:
+            notes.append(u'Added {} for the categories used in this model.'.format(
+                plural(added, 'workset filter')))
+        note = u' '.join(notes)
+        try:
+            self._write_work('Add category filters')
+            self.reload_model_data()
+        except Exception:
+            self.dirty = True
+            note += u' Not saved yet.'
+        self._startup_note = note
 
     def recompute(self):
         records = dict(self.records)
@@ -381,35 +634,49 @@ class ManagerWindow(forms.WPFWindow):
     def refresh_all(self):
         self._header()
         self.fill_ws_grid()
-        self.fill_map_grid()
+        self._flt_buttons()
         self.fill_activity()
 
     def _header(self):
         doc = self.doc
-        kind = 'cloud model' if common.is_cloud(doc) else (
-            'central model' if doc.IsWorkshared else 'not workshared')
-        self.txtModel.Text = u'{}  ·  {}'.format(doc.Title, kind)
-        self.txtModel.ToolTip = doc.Title
+        if common.is_cloud(doc):
+            kind = 'Cloud model'
+        elif not doc.IsWorkshared:
+            kind = 'Not workshared'
+        else:
+            kind = 'Local copy'
+            try:
+                from Autodesk.Revit.DB import ModelPathUtils
+                central = ModelPathUtils.ConvertModelPathToUserVisiblePath(
+                    doc.GetWorksharingCentralModelPath())
+                if central and doc.PathName and \
+                        central.lower().replace('/', '\\') == doc.PathName.lower().replace('/', '\\'):
+                    kind = 'Central model (open a local copy to work)'
+            except Exception:
+                pass
+        # two lines so the sidebar never cuts the kind off
+        self.txtModel.Text = u'{}\n{}'.format(doc.Title, kind)
+        self.txtModel.ToolTip = u'{}  ·  {}'.format(doc.PathName or doc.Title, kind)
         self.txtUser.Text = self.me or '?'
         running = common.watcher_running()
         live = common.is_live() and running
         if live:
             self.txtLive.Text = 'Live'
-            self.txtLiveHint.Text = 'Watching new elements'
+            self.txtLiveHint.Text = 'Sorting new elements'
         elif running:
-            self.txtLive.Text = 'Offline'
-            self.txtLiveHint.Text = 'Paused from the ribbon'
+            self.txtLive.Text = 'Paused'
+            self.txtLiveHint.Text = 'Turned off on the ribbon'
         else:
             self.txtLive.Text = 'Not running'
             self.txtLiveHint.Text = 'Restart Revit to start it'
-        self.dotLive.Fill = self.brush('#1F9D55' if live else ('#8C959F' if running else '#D1242F'))
+        self.dotLive.SetResourceReference(self.dotLive.FillProperty,
+                                          'Good' if live else ('Muted' if running else 'Danger'))
         name = '-'
         if doc.IsWorkshared:
             ws = core.workset_by_id(doc, core.active_workset_id(doc))
             if ws is not None:
                 name = ws.Name
         self.txtActive.Text = name
-        self._map_badge()
 
     def ws_name(self, ws_id):
         ws = core.workset_by_id(self.doc, ws_id)
@@ -425,11 +692,22 @@ class ManagerWindow(forms.WPFWindow):
         if not common.eligible(self.doc):
             return
         keep = set(r.id for r in self.gridWs.SelectedItems)
-        chips = CHIP_DARK if self.dark else CHIP_LIGHT
+        chips = dict((k, (self.colors[b], self.colors[f])) for k, (b, f) in CHIPS.items())
         active = core.active_workset_id(self.doc)
+        # the active workset can change outside this window: keep the sidebar in step
+        try:
+            self.txtActive.Text = self.ws_name(active)
+        except Exception:
+            pass
         mapped = {}
         for cat, ws in self.effective.items():
             mapped[ws] = mapped.get(ws, 0) + 1
+        found = self._get_audit()
+        # the same count the Review window shows: elements a person works
+        # with, not sketch lines or other Revit internals
+        if getattr(self, '_listable', None) is None:
+            self._listable = core.listable_filter(self.doc)
+        totals = self._cached('ws_counts', lambda: imm_ws_view.workset_counts(self.doc, self._listable))
         rows = []
         for ws in core.user_worksets(self.doc):
             wid = ws.Id.IntegerValue
@@ -445,12 +723,14 @@ class ManagerWindow(forms.WPFWindow):
             row.open_share = open_share
             names = ['You' if c == self.me else c for c in claimers]
             if not names:
-                row.claim_text = 'Nobody'
+                row.claim_text = ''
             else:
                 row.claim_text = ', '.join(names)
                 if open_share and status != store.STATUS_MINE:
-                    row.claim_text += '  (shared)'
+                    row.claim_text += u'  \u00b7  shared'
             bg, fg = chips[status]
+            if not names:
+                bg = 'Transparent'
             row.claim_bg = self.brush(bg)
             row.claim_fg = self.brush(fg)
             if not ws.Owner:
@@ -459,9 +739,23 @@ class ManagerWindow(forms.WPFWindow):
                 row.owner = 'You'
             else:
                 row.owner = ws.Owner
-            row.elements_n = core.count_elements(self.doc, wid)
+            row.elements_n = totals.get(wid, 0)
             row.elements = str(row.elements_n)
+            bad, ok = found.counts(wid) if found is not None else (0, 0)
+            row.bad_n, row.ok_n = bad, ok
+            row.bad_text = u' ({})'.format(bad) if bad else u''
+            row.ok_text = u' ({})'.format(ok) if ok else u''
+            tips = [u'{} on this workset.'.format(n_elements(row.elements_n))]
+            if bad:
+                tips.append(u'{} {} elsewhere by a workset filter (red).'.format(
+                    n_elements(bad), 'is sent' if bad == 1 else 'are sent'))
+            if ok:
+                tips.append(u'{} approved to stay here (green).'.format(n_elements(ok)))
+            if bad or ok:
+                tips.append(u'Review shows them.')
+            row.count_tip = u'\n'.join(tips)
             row.mapped_n = mapped.get(wid, 0)
+            row.tip = self._ws_tip(row)
             rows.append(row)
         rows.sort(key=lambda r: r.name.lower())
         self.all_ws_rows = rows
@@ -474,7 +768,6 @@ class ManagerWindow(forms.WPFWindow):
             for r in shown:
                 if r.id in keep:
                     self.gridWs.SelectedItems.Add(r)
-            self.cbMapTo.ItemsSource = [r.name for r in rows]
         finally:
             self.filling = False
         self.update_ws_detail()
@@ -483,64 +776,126 @@ class ManagerWindow(forms.WPFWindow):
         return [r for r in self.gridWs.SelectedItems]
 
     def update_ws_detail(self):
+        """Enable the buttons in the action column (like Revit's Worksets
+        dialog: every button is always there, greyed when it does not apply)."""
         if self.filling:
             return
         rows = self.selected_ws()
-        if not rows:
-            self.txtWsEmpty.Visibility = VISIBLE
-            self.pnlWsDetail.Visibility = HIDDEN
-            return
-        self.txtWsEmpty.Visibility = HIDDEN
-        self.pnlWsDetail.Visibility = VISIBLE
         single = len(rows) == 1
-        for name in ('btnActive', 'btnRename', 'btnDelete'):
-            getattr(self, name).Visibility = VISIBLE if single else HIDDEN
-
-        if single:
-            row = rows[0]
-            ws = row.ws
-            self.txtWsName.Text = row.name
-            bits = ['{} element(s)'.format(row.elements_n)]
-            if row.mapped_n:
-                bits.append('{} categor{} mapped here'.format(
-                    row.mapped_n, 'y' if row.mapped_n == 1 else 'ies'))
-            if row.is_active:
-                bits.append('your active workset')
-            self.txtWsSummary.Text = u'  ·  '.join(bits)
-
-            if not ws.Owner:
-                owner = 'Nobody has it checked out.'
-            elif ws.Owner == self.me:
-                owner = 'You have it checked out (editable).'
-            else:
-                owner = '{} has it checked out. You cannot edit its elements until they relinquish it.'.format(ws.Owner)
-            vis = 'Visible' if ws.IsVisibleByDefault else 'Hidden'
-            self.txtWsRevit.Text = '{}\n{} in new views by default.'.format(owner, vis)
-            taken = core.owned_by_other(ws, self.me)
-            self.btnActive.IsEnabled = not row.is_active and not taken
-            self.btnActive.Content = ('This is your active workset' if row.is_active
-                                      else 'Make it my active workset')
-            self.btnEditable.IsEnabled = not taken and ws.Owner != self.me
-            self.btnEditable.Content = ('You can already edit it' if ws.Owner == self.me
-                                        else 'Make editable (check out)')
-            self.txtWsClaim.Text = self._claim_sentence(row)
-            mine = self._my_claim(row.id)
-            self.btnClaim.Visibility = HIDDEN if mine == store.CLAIM_PRIVATE else VISIBLE
-            self.btnShare.Visibility = HIDDEN if mine == store.CLAIM_SHARED else VISIBLE
-            self.btnUnclaim.Visibility = VISIBLE if mine else HIDDEN
+        some = bool(rows)
+        row = rows[0] if single else None
+        mine = [self._my_claim(r.id) for r in rows]
+        self.btnClaim.IsEnabled = some and any(m != store.CLAIM_PRIVATE for m in mine)
+        self.btnShare.IsEnabled = some and any(m != store.CLAIM_SHARED for m in mine)
+        self.btnUnclaim.IsEnabled = some and any(mine)
+        self.btnRename.IsEnabled = single
+        self.btnShow3D.IsEnabled = single and row.elements_n > 0
+        self.btnDelete.IsEnabled = single
+        self.btnActive.IsEnabled = single and not row.is_active and not core.owned_by_other(row.ws, self.me)
+        free = [r for r in rows if not core.owned_by_other(r.ws, self.me) and r.ws.Owner != self.me]
+        self.btnEditable.IsEnabled = bool(free)
+        # what a greyed button means, on hover
+        if single and row.is_active:
+            self.btnActive.ToolTip = 'It is already your active workset.'
+        elif single and core.owned_by_other(row.ws, self.me):
+            self.btnActive.ToolTip = u'{} has it checked out.'.format(row.ws.Owner)
         else:
-            self.txtWsName.Text = '{} worksets selected'.format(len(rows))
-            self.txtWsSummary.Text = ', '.join(r.name for r in rows[:5]) + (
-                ' ...' if len(rows) > 5 else '')
-            free = [r for r in rows if not core.owned_by_other(r.ws, self.me) and r.ws.Owner != self.me]
-            self.txtWsRevit.Text = '{} of them can be checked out by you.'.format(len(free))
-            self.btnEditable.IsEnabled = bool(free)
-            self.btnEditable.Content = 'Make all editable (check out)'
-            claimed = [r for r in rows if self._my_claim(r.id)]
-            self.txtWsClaim.Text = 'You claim {} of them.'.format(len(claimed))
-            self.btnClaim.Visibility = VISIBLE
-            self.btnShare.Visibility = VISIBLE
-            self.btnUnclaim.Visibility = VISIBLE if claimed else HIDDEN
+            self.btnActive.ToolTip = 'New elements are created on the active workset.'
+        if some and not free:
+            self.btnEditable.ToolTip = ('You already have it checked out.' if all(
+                r.ws.Owner == self.me for r in rows) else 'Someone else has it checked out.')
+        else:
+            self.btnEditable.ToolTip = ('Check it out to you, so nobody else can change it '
+                                        'until you relinquish it.')
+
+    # elements on the wrong workset ------------------------------------
+    def _audit_key(self):
+        try:
+            return json.dumps([[wsf.signature(f), f.get('ws')] for f in self.filters
+                               if f.get('ws') is not None])
+        except Exception:
+            return None
+
+    def _get_audit(self):
+        key = self._audit_key()
+        if self._audit is not None and key == self._audit_sig:
+            return self._audit
+        try:
+            self._audit = self._cached('audit', lambda: audit.scan(
+                self.doc, wsf.compile_all(self.filters), audit.merge_approvals(self.records)), key)
+        except Exception:
+            self._audit = None
+        self._audit_sig = key
+        return self._audit
+
+    def _forget_audit(self):
+        self._audit = None
+        self._audit_sig = None
+        # our own change: read again, whether or not the watcher counted it yet
+        cache = getattr(self.watcher, 'ui_cache', None)
+        if cache:
+            for key in list(cache.keys()):
+                if key[0] == self.doc_key and key[1] in ('rv_audit', 'ws_counts'):
+                    cache.pop(key, None)
+
+    # actions that happen in Revit after this window closes -------------
+    def _close_then(self, action):
+        if self.modeless:
+            # nothing to close for: Revit is usable with the window open
+            def run():
+                text = action(self.uiapp)
+                if text:
+                    self.status(text)
+            self._safe(run)
+            return
+
+        def go():
+            self.after_close = action
+            # changes waiting on By category: closing asks about them first
+            self.allow_close = not self.cat_has_edits()
+            self.Close()
+        if self.dirty:
+            def save_go():
+                self._write_work('Save workset filters')
+                go()
+            self.bar('Your filter changes are not saved.', yes=save_go, yes_text='Save and continue',
+                     alt=go, alt_text='Discard', no_text='Cancel')
+            return
+        go()
+
+    def on_show_3d(self, sender, args):
+        row = self._one_ws()
+        if row is None:
+            return
+        wid = row.id
+
+        def action(uiapp):
+            import imm_ws_view
+            return imm_ws_view.show_workset_in_3d(uiapp, wid)
+        self._close_then(action)
+
+    def on_review(self, sender, args):
+        rows = self.selected_ws()
+        self.show_review(rows[0].id if len(rows) == 1 else ALL_WS)
+
+    def _ws_tip(self, row):
+        ws = row.ws
+        bits = [n_elements(row.elements_n)]
+        n_flt = len([f for f in self.filters if f.get('ws') == row.id])
+        if n_flt:
+            bits.append('{} {} elements here'.format(plural(n_flt, 'filter'),
+                                                     'sends' if n_flt == 1 else 'send'))
+        lines = [row.name, u'  \u00b7  '.join(bits)]
+        if not ws.Owner:
+            lines.append('Nobody has it checked out.')
+        elif ws.Owner == self.me:
+            lines.append('You have it checked out (editable).')
+        else:
+            lines.append(u'{} has it checked out.'.format(ws.Owner))
+        lines.append('{} in new views by default.'.format(
+            'Visible' if ws.IsVisibleByDefault else 'Hidden'))
+        lines.append(self._claim_sentence(row))
+        return '\n'.join(lines)
 
     def _claim_sentence(self, row):
         mine = self._my_claim(row.id)
@@ -560,35 +915,63 @@ class ManagerWindow(forms.WPFWindow):
     def _one_ws(self):
         rows = self.selected_ws()
         if len(rows) != 1:
-            self.bar('Select one workset first.')
+            self.bar('Select one workset first.', kind='info')
             return None
         return rows[0]
 
     def on_refresh(self, sender, args):
         if self.dirty:
-            self.bar('Refreshing reads the model again and drops your unsaved mapping changes.',
-                     yes=self._do_refresh, yes_text='Refresh anyway', no_text='Cancel')
+            self.bar('Refreshing drops your unsaved filter changes.',
+                     yes=self._do_refresh, yes_text='Refresh', no_text='Cancel')
             return
         self._safe(self._do_refresh)
 
     def _do_refresh(self):
+        if getattr(self.watcher, 'ui_cache', None):
+            self.watcher.ui_cache.clear()     # read everything again, not from the cache
         self.counts = core.category_counts(self.doc, self.categories)
-        self.types_by_cat, self.types = core.type_inventory(self.doc, self.categories, self.counts)
+        self._types_loaded = False
         self.reload_model_data()
         self.refresh_all()
+        if self._page() == 3:
+            self._flt_page_shown()
+        if self._page() == 4:
+            self._rv_load(self.rv_ws)
+        else:
+            self.rv_stale = True
+        if self._page() == 5:
+            self._cat_load()          # changes waiting for Apply stay
+        else:
+            self.cat_stale = True
         self.status('Refreshed.')
 
     # name panel (new / rename)
     def on_new(self, sender, args):
         self.show_page(0)
         self.name_mode = 'new'
-        self.txtNameLabel.Text = 'New workset name'
+        self.txtNameLabel.Text = 'New workset'
         self.btnNameOk.Content = 'Create'
-        self.chkClaimNew.Visibility = VISIBLE
-        self.chkClaimNew.IsChecked = True
+        self.pnlNewOpts.Visibility = VISIBLE
+        opts = self._new_ws_opts()
+        self.chkVisibleNew.IsChecked = opts['visible']
+        self.chkActiveNew.IsChecked = opts['active']
+        self.chkClaimNew.IsChecked = opts['claim']
+        self.chkRelinquishNew.IsChecked = opts['relinquish']
         self.tbName.Text = ''
         self.pnlName.Visibility = VISIBLE
         self.tbName.Focus()
+
+    def _new_ws_opts(self):
+        opts = dict(common.DEFAULT_SETTINGS['new_ws'])
+        saved = common.load_settings().get('new_ws')
+        if isinstance(saved, dict):
+            opts.update(dict((k, bool(v)) for k, v in saved.items() if k in opts))
+        return opts
+
+    def _save_new_ws_opts(self, opts):
+        settings = common.load_settings()
+        settings['new_ws'] = opts
+        common.save_settings(settings)
 
     def on_rename(self, sender, args):
         row = self._one_ws()
@@ -596,9 +979,9 @@ class ManagerWindow(forms.WPFWindow):
             return
         self.name_mode = 'rename'
         self.name_target = row
-        self.txtNameLabel.Text = 'New name'
+        self.txtNameLabel.Text = 'Rename to'
         self.btnNameOk.Content = 'Rename'
-        self.chkClaimNew.Visibility = HIDDEN
+        self.pnlNewOpts.Visibility = HIDDEN
         self.tbName.Text = row.name
         self.pnlName.Visibility = VISIBLE
         self.tbName.Focus()
@@ -621,10 +1004,28 @@ class ManagerWindow(forms.WPFWindow):
 
         def work():
             if self.name_mode == 'new':
-                ws = core.create_workset(self.doc, name)
-                if self.chkClaimNew.IsChecked:
-                    self._write_claims({str(ws.Id.IntegerValue): store.CLAIM_PRIVATE})
-                self.status('Created "{}". Sync so the team gets it.'.format(name))
+                opts = {'visible': bool(self.chkVisibleNew.IsChecked),
+                        'active': bool(self.chkActiveNew.IsChecked),
+                        'claim': bool(self.chkClaimNew.IsChecked),
+                        'relinquish': bool(self.chkRelinquishNew.IsChecked)}
+                self._save_new_ws_opts(opts)
+                ws = core.create_workset(self.doc, name, visible=opts['visible'])
+                wid = ws.Id.IntegerValue
+                done = [u'Created "{}"'.format(name)]
+                if opts['claim']:
+                    self._write_claims({str(wid): store.CLAIM_PRIVATE})
+                if opts['active']:
+                    core.set_active(self.doc, wid)
+                    done.append('made active')
+                note = u' Sync so the team gets it.'
+                if opts['relinquish']:
+                    try:
+                        core.relinquish_worksets(self.doc, [wid], self.me)
+                        done.append('relinquished')
+                    except Exception as ex:
+                        note = u' Not relinquished: {} Sync, then use Relinquish all.'.format(_sentence(ex))
+                self.status(u', '.join(done) + u'.' + note)
+                self._header()
             else:
                 old = self.name_target.name
                 core.rename_workset(self.doc, self.name_target.id, name)
@@ -652,7 +1053,7 @@ class ManagerWindow(forms.WPFWindow):
             return
         others = [r for r in self.all_ws_rows if r.id != row.id]
         if not others:
-            self.bar('A model needs at least one user workset.')
+            self.bar('A model needs at least one user workset.', kind='info')
             return
         self.cbMoveTo.ItemsSource = [r.name for r in others]
         self.cbMoveTo.SelectedIndex = 0
@@ -660,8 +1061,9 @@ class ManagerWindow(forms.WPFWindow):
         self._move_enabled(True)
         self.delete_target = row
         self.delete_others = others
-        text = 'Delete the workset "{}"? It holds {} element(s).'.format(row.name, row.elements)
-        self.bar(text, yes=self._do_delete, yes_text='Delete workset', no_text='Cancel', extra=True)
+        text = u'Delete "{}"? It holds {}.'.format(row.name, n_elements(row.elements_n))
+        self.bar(text, yes=self._do_delete, yes_text='Delete', no_text='Cancel', extra=True,
+                 kind='danger', destructive=True)
 
     def _do_delete(self):
         row = self.delete_target
@@ -680,9 +1082,15 @@ class ManagerWindow(forms.WPFWindow):
                 else:
                     del self.work['mapping'][cat]
                 changed = True
-        if str(row.id) in self.work['claims']:
-            del self.work['claims'][str(row.id)]
-            changed = True
+        for f in self.filters:
+            if f.get('ws') == row.id:
+                f['ws'] = move_to   # follow the elements, or wait for a new workset
+                self._flt_stamp(f)
+                changed = True
+        self.work['filters'] = self.filters
+        # claims live outside _write_work: drop ours on the deleted workset
+        if str(row.id) in (store.read_user(self.doc, self.me).get('claims') or {}):
+            self._write_claims({str(row.id): None})
         if changed:
             self._write_work('Update after delete')
         self.status('Deleted "{}".'.format(row.name))
@@ -711,56 +1119,75 @@ class ManagerWindow(forms.WPFWindow):
             return
 
         def work():
-            got = core.checkout(self.doc, [r.id for r in rows])
+            try:
+                got = core.checkout(self.doc, [r.id for r in rows])
+            except Exception as ex:
+                raise Exception(u'Nothing was checked out. {}'.format(_sentence(ex)))
             missed = [r.name for r in rows if r.id not in got]
             if missed:
-                self.bar('Could not check out: {}. Someone else has it, or the central model '
-                         'was not reachable.'.format(', '.join(missed)))
-            self.status('{} workset(s) are now editable by you.'.format(len(got)))
+                self.bar(u'Not checked out: {}. Someone else has it, or the central model '
+                         u'could not be reached.'.format(', '.join(missed)), kind='danger')
+            self.status(u'{} now editable by you.'.format(plural(len(got), 'workset') + (' is' if len(got) == 1 else ' are')))
             self.fill_ws_grid()
         self._safe(work)
 
     # sync / relinquish (sidebar)
     def on_sync(self, sender, args):
         def work():
-            self.status('Synchronizing with central...')
+            self._progress('Synchronizing with central...')
             if self.dirty:
-                self._write_work('Save mapping')
-            core.sync(self.doc, 'IMM Workset Manager')
+                self._write_work('Save workset filters')
+            try:
+                core.sync(self.doc, 'IMM Workset Manager')
+            except Exception as ex:
+                self.status('Not synchronized.')
+                self._to_front()
+                reason = _sentence(ex)
+                check = u'Try again' if 'reach the central' in reason else \
+                    u'Check that the central model is reachable, then try again'
+                raise Exception(u'Sync did not finish: {} {}, or use Revit\'s own Synchronize '
+                                u'with Central.'.format(reason, check))
             self.reload_model_data()
             self.refresh_all()
             self.status('Synchronized. Your worksets stay checked out to you.')
+            self._to_front()
         self._safe(work)
 
     def on_relinquish(self, sender, args):
         owned = core.owned_by_me(self.doc, self.me)
         if owned:
             names = ', '.join(w.Name for w in owned[:6]) + (' ...' if len(owned) > 6 else '')
-            text = 'Relinquish everything you have checked out ({}: {})?'.format(len(owned), names)
+            text = u'Relinquish {} you have checked out ({})?'.format(plural(len(owned), 'workset'), names)
         else:
-            text = 'Relinquish everything you have checked out in this model?'
-        text += ' Recommended: Sync, Relinquish, Sync, so nothing is lost.'
-        self.bar(text, yes=self._sync_relinquish_sync, yes_text=u'Sync · Relinquish · Sync',
-                 alt=self._relinquish_only, alt_text='Relinquish only', no_text='Cancel')
+            text = u'Relinquish everything you have checked out in this model?'
+        text += u' Syncing first keeps your changes.'
+        self.bar(text, yes=self._sync_relinquish_sync, yes_text=u'Sync, relinquish, sync',
+                 alt=self._relinquish_only, alt_text='Relinquish only', no_text='Cancel', kind='info')
 
     def _sync_relinquish_sync(self):
         if self.dirty:
-            self._write_work('Save mapping')
-        self.status('Step 1 of 3: synchronizing...')
+            self._write_work('Save workset filters')
+        self._progress('Step 1 of 3: synchronizing...')
         try:
             core.sync(self.doc, 'IMM: before relinquish')
         except Exception as ex:
-            raise Exception('The first sync failed, so nothing was relinquished.\n{}'.format(ex))
-        self.status('Step 2 of 3: relinquishing...')
+            self.status('Not synchronized.')
+            self._to_front()
+            raise Exception(u'The first sync failed, so nothing was relinquished. {}'.format(_sentence(ex)))
+        self._progress('Step 2 of 3: relinquishing...')
         core.relinquish_all(self.doc)
-        self.status('Step 3 of 3: synchronizing...')
+        self._progress('Step 3 of 3: synchronizing...')
         core.sync(self.doc, 'IMM: after relinquish')
         self.reload_model_data()
         self.refresh_all()
-        self.status('Done: synced, relinquished everything you had, synced again.')
+        self.status('Synchronized and relinquished everything you had.')
+        self._to_front()
 
     def _relinquish_only(self):
-        core.relinquish_all(self.doc)
+        try:
+            core.relinquish_all(self.doc)
+        except Exception as ex:
+            raise Exception(u'Nothing was relinquished. {}'.format(_sentence(ex)))
         self._reload_keep_work()
         self.status('Relinquished everything you had checked out.')
 
@@ -789,15 +1216,18 @@ class ManagerWindow(forms.WPFWindow):
             self._write_claims(dict((str(r.id), kind) for r in rows))
             note = ''
             if kind == store.CLAIM_PRIVATE and common.load_settings().get('checkout_on_claim'):
-                got = core.checkout(self.doc, [r.id for r in rows])
-                note = ' {} checked out to you.'.format(len(got))
+                try:
+                    got = core.checkout(self.doc, [r.id for r in rows])
+                    note = ' {} checked out to you.'.format(len(got))
+                except Exception as ex:
+                    note = u' Not checked out: {}'.format(_sentence(ex))
             self._reload_keep_work()
             label = 'mine' if kind == store.CLAIM_PRIVATE else 'shared'
-            self.status('{} workset(s) claimed as {}.{} Sync so the team sees it.'
-                        .format(len(rows), label, note))
+            self.status(u'{} claimed as {}.{} Sync so the team sees it.'
+                        .format(plural(len(rows), 'workset'), label, note))
             if taken:
-                self.bar('Already claimed by someone else: {}. They now show as shared, and both '
-                         'of you get a notice after the next sync.'.format(', '.join(taken)))
+                self.bar(u'Also claimed by someone else: {}. Both claims show as shared.'.format(
+                    ', '.join(taken)), kind='info')
         self._safe(work)
 
     def on_claim(self, sender, args):
@@ -814,448 +1244,26 @@ class ManagerWindow(forms.WPFWindow):
         def work():
             self._write_claims(dict((str(r.id), None) for r in rows))
             self._reload_keep_work()
-            self.status('Removed your claim on {} workset(s).'.format(len(rows)))
+            self.status(u'Removed your claim on {}.'.format(plural(len(rows), 'workset')))
         self._safe(work)
 
     # ------------------------------------------------------------------
-    # Category mapping page
+    # filters and templates
     # ------------------------------------------------------------------
-    def _needs_workset(self):
-        never = set(self.work['never'])
-        return [k for k in self.categories if self.counts.get(k, 0) > 0
-                and k not in self.effective and k not in never]
-
-    def _open_conflicts(self):
-        return [k for k, info in self.conflicts.items() if info.get('new')]
-
-    def _map_badge(self):
-        n = len(self._needs_workset()) + len(self._open_conflicts())
-        self.txtBadgeMap.Text = str(n)
-        self.badgeMap.Visibility = VISIBLE if n else HIDDEN
-
-    def _refill_map(self):
-        if not self.filling:
-            self.fill_map_grid()
-
-    def _cat_kind(self, key, never):
-        if key in self.conflicts:
-            return 'conflict'
-        if key in never:
-            return 'never'
-        if self.effective.get(key) is None:
-            return 'needed' if self.counts.get(key, 0) else 'none'
-        if self.sources.get(key, ('mine', []))[0] == 'adopted':
-            return 'adopted'
-        return 'mine'
-
-    def _type_kind(self, key):
-        if key in self.conflicts:
-            return 'conflict'
-        if self.effective.get(key) is None:
-            return 'inherit'
-        if self.sources.get(key, ('mine', []))[0] == 'adopted':
-            return 'adopted'
-        return 'mine'
-
-    @staticmethod
-    def _passes(flt, kind, count, ws, prop):
-        if flt == 'Used in this model':
-            return bool(count)
-        if flt == 'Needs a workset':
-            return kind == 'needed'
-        if flt == 'Mapped':
-            return ws is not None
-        if flt == 'From teammates':
-            return kind == 'adopted'
-        if flt == 'Conflicts':
-            return kind == 'conflict'
-        if flt == 'Has a suggestion':
-            return bool(prop)
-        if flt == 'Never moved':
-            return kind == 'never'
-        return True
-
-    def _row_text(self, row, kind, ws, prop, fallback=None):
-        fg = self.brush('#F0F3F6' if self.dark else '#1F2328')
-        fg2 = self.brush('#8C959F')
-        accent = self.brush('#4C8DFF' if self.dark else '#2F6FEB')
-        if kind == 'never':
-            row.ws_text, row.ws_fg = 'stays on the active workset', fg2
-        elif ws is not None:
-            row.ws_text, row.ws_fg = self.ws_name(ws), fg
-        elif prop:
-            row.ws_text, row.ws_fg = u'suggested: {}'.format(self.ws_name(prop[0])), accent
-        elif fallback is not None:
-            row.ws_text, row.ws_fg = fallback, fg2
-        else:
-            row.ws_text, row.ws_fg = u'—', fg2
-        if kind == 'conflict':
-            row.source = 'Conflict'
-        elif kind == 'never':
-            row.source = 'Never'
-        elif kind == 'adopted':
-            row.source = 'From {}'.format(', '.join(self.sources[row.key][1]))
-        elif kind == 'mine':
-            row.source = 'You'
-        elif kind == 'needed':
-            row.source = 'Missing'
-        else:
-            row.source = ''
-
-    def _make_row(self, key, name, count, kind, ws, prop, is_type, cat_key, discipline):
-        row = Row()
-        row.key = key
-        row.is_type = is_type
-        row.cat_key = cat_key
-        row.name = name
-        row.discipline = discipline
-        row.count_n = count
-        row.count = str(count) if count else ''
-        row.ws_id = ws
-        row.kind = kind
-        row.dot = self.brush(DOTS.get(kind, '#00000000'))
-        row.weight = FontWeights.Normal if is_type else FontWeights.SemiBold
-        row.proposed_ws = prop[0] if prop else None
-        row.proposed_pct = prop[1] if prop else 0
-        row.proposed_why = prop[2] if prop and len(prop) > 2 else ''
-        return row
-
-    def fill_map_grid(self, keep=None):
-        if not self.categories:
-            return
-        if keep is None:
-            keep = set(r.key for r in self.gridMap.SelectedItems)
-        search = (self.tbSearch.Text or '').strip().lower()
-        flt = FILTERS[max(0, self.cbFilter.SelectedIndex)]
-        disc_index = max(0, self.cbDiscipline.SelectedIndex)
-        discipline = None if disc_index == 0 else core.DISCIPLINES[disc_index - 1]
-        show_types = bool(self.chkTypes.IsChecked)
-        never = set(self.work['never'])
-        rows = []
-        for key, info in sorted(self.categories.items(), key=lambda kv: kv[1].name.lower()):
-            if discipline and info.discipline != discipline:
-                continue
-            kind = self._cat_kind(key, never)
-            count = self.counts.get(key, 0)
-            ws = self.effective.get(key)
-            prop = self.proposals.get(key)
-            cat_match = not search or search in info.name.lower()
-
-            # its types: shown when asked, or when they have a rule or a suggestion
-            type_rows = []
-            for t in self.types_by_cat.get(key, []):
-                t_ws = self.effective.get(t.key)
-                t_prop = self.proposals.get(t.key)
-                if t_prop and t_ws == t_prop[0]:
-                    t_prop = None
-                if not (show_types or t_ws is not None or t_prop or t.key in self.conflicts):
-                    continue
-                if search and not cat_match and search not in t.label.lower():
-                    continue
-                t_kind = self._type_kind(t.key)
-                if kind == 'never' and t_ws is None:
-                    continue
-                type_rows.append((t, t_kind, t_ws, t_prop))
-
-            if search and not cat_match and not type_rows:
-                continue
-            passes = self._passes(flt, kind, count, ws, prop)
-            if not passes and flt != 'Used in this model':
-                matching = [tr for tr in type_rows
-                            if self._passes(flt, tr[1], tr[0].count, tr[2], tr[3])]
-                if not matching:
-                    continue
-                type_rows = matching
-            elif not passes:
-                continue
-
-            row = self._make_row(key, info.name, count, kind, ws, prop, False, key, info.discipline)
-            self._row_text(row, kind, ws, prop)
-            rows.append(row)
-
-            cat_ws_text = self.ws_name(ws) if ws is not None else (
-                self.ws_name(prop[0]) if prop else None)
-            for t, t_kind, t_ws, t_prop in type_rows:
-                trow = self._make_row(t.key, u'      ↳ ' + t.label, t.count, t_kind, t_ws,
-                                      t_prop, True, key, info.discipline)
-                trow.label = t.label
-                trow.function = t.function
-                fallback = u'same as category' + (u' ({})'.format(cat_ws_text) if cat_ws_text else '')
-                self._row_text(trow, t_kind, t_ws, t_prop, fallback)
-                rows.append(trow)
-
-        self.cat_rows = rows
-        self.filling = True
-        try:
-            self.gridMap.ItemsSource = rows
-            for r in rows:
-                if r.key in keep:
-                    self.gridMap.SelectedItems.Add(r)
-        finally:
-            self.filling = False
-        self._map_status()
-        self._map_badge()
-        self.update_cat_detail()
-
-    def _map_status(self):
-        needed = len(self._needs_workset())
-        cats = len([k for k in self.effective if not core.is_type_key(k)])
-        types = len([k for k in self.effective if core.is_type_key(k)])
-        text = '{} categories mapped'.format(cats)
-        if types:
-            text += u'  ·  {} type rule(s)'.format(types)
-        if needed:
-            text += u'  ·  {} used but without a workset'.format(needed)
-        if self.conflicts:
-            text += u'  ·  {} conflict(s)'.format(len(self.conflicts))
-        if self.dirty:
-            text = u'Unsaved changes  ·  ' + text
-        self.txtMapStatus.Text = text
-        self.btnSaveMap.IsEnabled = self.dirty
-        self.btnRevertMap.IsEnabled = self.dirty
-        open_props = self._open_proposals()
-        if open_props:
-            self.btnApplyProposals.Content = 'Use all {} suggestions'.format(len(open_props))
-            self.btnApplyProposals.Visibility = VISIBLE
-        else:
-            self.btnApplyProposals.Visibility = HIDDEN
-
-    def _open_proposals(self):
-        out = []
-        for k, p in self.proposals.items():
-            if self.effective.get(k) is not None:
-                continue
-            if core.is_type_key(k):
-                t = self.types.get(k)
-                if t is None or t.cat_key in self.work['never']:
-                    continue
-            elif k in self.work['never']:
-                continue
-            out.append(k)
-        return out
-
-    def selected_cats(self):
-        return [r for r in self.gridMap.SelectedItems]
-
-    def update_cat_detail(self):
-        if self.filling:
-            return
-        rows = self.selected_cats()
-        if not rows:
-            self.txtCatEmpty.Visibility = VISIBLE
-            self.pnlCatDetail.Visibility = HIDDEN
-            return
-        self.txtCatEmpty.Visibility = HIDDEN
-        self.pnlCatDetail.Visibility = VISIBLE
-        only_types = all(r.is_type for r in rows)
-        any_type = any(r.is_type for r in rows)
-        names = [r.name for r in self.all_ws_rows]
-        self.filling = True
-        try:
-            if len(rows) == 1:
-                row = rows[0]
-                if row.is_type:
-                    cat = self.categories.get(row.cat_key)
-                    self.txtCatName.Text = row.label
-                    bits = ['Type of {}'.format(cat.name if cat else 'category'),
-                            '{} element(s)'.format(row.count_n)]
-                    if row.function:
-                        bits.append(row.function)
-                    self.txtCatSummary.Text = u'  ·  '.join(bits)
-                else:
-                    self.txtCatName.Text = row.name
-                    used = ('{} element(s) in this model'.format(row.count_n) if row.count_n
-                            else 'not used in this model yet')
-                    n_types = len(self.types_by_cat.get(row.key, []))
-                    extra = u'  ·  {} type(s)'.format(n_types) if n_types else ''
-                    self.txtCatSummary.Text = u'{}  ·  {}{}'.format(row.discipline, used, extra)
-            else:
-                what = 'types' if only_types else ('items' if any_type else 'categories')
-                self.txtCatName.Text = '{} {} selected'.format(len(rows), what)
-                self.txtCatSummary.Text = 'Changes apply to all of them.'
-
-            # the workset dropdown; types can also follow their category
-            if only_types:
-                cat_names = sorted(set(self.categories[r.cat_key].name for r in rows
-                                       if r.cat_key in self.categories))
-                self.map_offset = 1
-                self.cbMapTo.ItemsSource = [u'Same as {}'.format(', '.join(cat_names))] + names
-                self.txtMapToLabel.Text = 'THIS TYPE GOES TO' if len(rows) == 1 else 'THESE TYPES GO TO'
-            else:
-                self.map_offset = 0
-                self.cbMapTo.ItemsSource = names
-                self.txtMapToLabel.Text = 'GOES TO WORKSET'
-            targets = set(r.ws_id for r in rows if r.kind != 'never')
-            index = -1
-            if only_types and targets == set([None]):
-                index = 0
-            elif len(targets) == 1:
-                target = list(targets)[0]
-                for i, r in enumerate(self.all_ws_rows):
-                    if r.id == target:
-                        index = i + self.map_offset
-            self.cbMapTo.SelectedIndex = index
-            self.chkNever.Visibility = HIDDEN if any_type else VISIBLE
-            self.txtNeverHint.Visibility = HIDDEN if any_type else VISIBLE
-            never = [r for r in rows if r.kind == 'never']
-            self.chkNever.IsChecked = len(never) == len(rows)
-            self.btnClearMap.Content = 'Remove type rule' if only_types else 'Remove mapping'
-            self.btnClearMap.Visibility = HIDDEN if only_types else VISIBLE
-            self.btnClearMap.IsEnabled = any(r.key in self.work['mapping'] for r in rows)
-            if not any_type and len(rows) == 1 and self.types_by_cat.get(rows[0].key) \
-                    and not self.chkTypes.IsChecked:
-                self.txtTypesHint.Visibility = VISIBLE
-            else:
-                self.txtTypesHint.Visibility = HIDDEN
-        finally:
-            self.filling = False
-
-        # suggestion
-        row = rows[0]
-        if len(rows) == 1 and row.proposed_ws is not None and row.ws_id != row.proposed_ws \
-                and row.kind != 'never':
-            why = row.proposed_why or 'the names match'
-            self.txtSuggest.Text = u'Suggested: "{}" ({}).'.format(self.ws_name(row.proposed_ws), why)
-            self.pnlSuggest.Visibility = VISIBLE
-        else:
-            self.pnlSuggest.Visibility = HIDDEN
-
-        # conflict
-        if len(rows) == 1 and row.key in self.conflicts:
-            info = self.conflicts[row.key]
-            parts = []
-            for ws, users in info['theirs'].items():
-                parts.append(u'{} use "{}"'.format(', '.join(users), self.ws_name(ws)))
-            if info['mine'] is not None:
-                text = u'You use "{}". {}.'.format(self.ws_name(info['mine']), '; '.join(parts))
-                self.btnKeepMine.Visibility = VISIBLE
-            else:
-                text = u'{}.'.format('; '.join(parts))
-                self.btnKeepMine.Visibility = HIDDEN
-            self.txtConflict.Text = text
-            self.pnlConflict.Visibility = VISIBLE
-        else:
-            self.pnlConflict.Visibility = HIDDEN
+    def _ensure_types(self):
+        """Family types, read only when an old category mapping or template
+        names one (slow on big models, so not on every open)."""
+        if not self._types_loaded:
+            self.types_by_cat, self.types = core.type_inventory(self.doc, self.categories, self.counts)
+            self._types_loaded = True
 
     def _changed(self, message=None):
         self.dirty = True
         self.recompute()
         self.fill_ws_grid()
-        self.fill_map_grid()
+        self._flt_buttons()
         if message:
-            self.status(message + ' Click "Save mapping" to keep it.')
-
-    def _short(self, rows):
-        if len(rows) == 1:
-            return rows[0].label if rows[0].is_type else rows[0].name
-        return '{} items'.format(len(rows))
-
-    def on_map_to_changed(self, sender, args):
-        if self.filling:
-            return
-        index = self.cbMapTo.SelectedIndex
-        rows = self.selected_cats()
-        if index < 0 or not rows:
-            return
-        if self.map_offset and index == 0:
-            for row in rows:
-                self.work['mapping'].pop(row.key, None)
-            self._changed(u'{} follow their category again.'.format(self._short(rows)))
-            return
-        ws = self.all_ws_rows[index - self.map_offset]
-        for row in rows:
-            self.work['mapping'][row.key] = ws.id
-            if row.key in self.work['never']:
-                self.work['never'].remove(row.key)
-        self._changed(u'{} now go to "{}".'.format(self._short(rows), ws.name))
-
-    def on_clear_map(self, sender, args):
-        rows = self.selected_cats()
-        removed = 0
-        for row in rows:
-            if row.key in self.work['mapping']:
-                del self.work['mapping'][row.key]
-                removed += 1
-        adopted = [r for r in rows if r.kind == 'adopted']
-        self._changed('Removed {} mapping(s).'.format(removed))
-        if adopted:
-            self.bar('{} of these still follow a teammate\'s mapping. Tick "Never move this '
-                     'category" to stop following it.'.format(len(adopted)))
-
-    def on_never_clicked(self, sender, args):
-        if self.filling:
-            return
-        rows = [r for r in self.selected_cats() if not r.is_type]
-        on = bool(self.chkNever.IsChecked)
-        for row in rows:
-            if on:
-                self.work['mapping'].pop(row.key, None)
-                if row.key not in self.work['never']:
-                    self.work['never'].append(row.key)
-            elif row.key in self.work['never']:
-                self.work['never'].remove(row.key)
-        self._changed('Never move: {} for {} categor{}.'.format(
-            'on' if on else 'off', len(rows), 'y' if len(rows) == 1 else 'ies'))
-
-    def on_auto(self, sender, args):
-        def work():
-            self.proposals = core.auto_map_by_name(
-                self.doc, self.categories, self.counts, self.types_by_cat, self.effective)
-            self._after_proposals()
-        self._safe(work)
-
-    def _after_proposals(self):
-        n_types = len([k for k in self.proposals if core.is_type_key(k)])
-        n_cats = len(self.proposals) - n_types
-        self.filling = True
-        self.cbFilter.SelectedIndex = FILTERS.index('Has a suggestion')
-        self.filling = False
-        self.fill_map_grid()
-        if self.proposals:
-            self.status(u'{} category and {} type suggestion(s) from the workset names. They show '
-                        u'in blue; nothing changes until you accept them.'.format(n_cats, n_types))
-        else:
-            self.status('No suggestions: no workset name fits the categories or types in use.')
-
-    def on_accept_one(self, sender, args):
-        rows = self.selected_cats()
-        if len(rows) != 1 or rows[0].proposed_ws is None:
-            return
-        row = rows[0]
-        self.work['mapping'][row.key] = row.proposed_ws
-        if row.key in self.work['never']:
-            self.work['never'].remove(row.key)
-        self._changed(u'{} now go to "{}".'.format(self._short(rows), self.ws_name(row.proposed_ws)))
-
-    def on_apply_proposals(self, sender, args):
-        keys = self._open_proposals()
-        if not keys:
-            return
-        for key in keys:
-            self.work['mapping'][key] = self.proposals[key][0]
-        self._changed('Accepted {} suggestions.'.format(len(keys)))
-
-    def on_keep_mine(self, sender, args):
-        rows = self.selected_cats()
-        if len(rows) != 1 or rows[0].key not in self.conflicts:
-            return
-        key = rows[0].key
-        theirs = list(self.conflicts[key]['theirs'].keys())
-        acked = set(self.work['acked'].get(key) or [])
-        acked.update(theirs)
-        self.work['acked'][key] = sorted(acked)
-        self._changed('Keeping your mapping. Teammates see the conflict after you sync.')
-
-    def on_use_theirs(self, sender, args):
-        rows = self.selected_cats()
-        if len(rows) != 1 or rows[0].key not in self.conflicts:
-            return
-        key = rows[0].key
-        options = self.conflicts[key]['theirs']
-        best = max(options.items(), key=lambda item: len(item[1]))[0]
-        self.work['mapping'][key] = best
-        self.work['acked'].pop(key, None)
-        self._changed(u'Using "{}" like your teammates.'.format(self.ws_name(best)))
+            self.status(message + ' Not saved yet.')
 
     def _write_work(self, name):
         work = copy.deepcopy(self.work)
@@ -1265,6 +1273,10 @@ class ManagerWindow(forms.WPFWindow):
             latest['mapping'] = work['mapping']
             latest['never'] = work['never']
             latest['acked'] = work['acked']
+            latest['filters'] = work.get('filters') or []
+            latest['gone'] = work.get('gone') or {}
+            latest['auto_seen'] = work.get('auto_seen') or []
+            latest['merged_map'] = work.get('merged_map') or latest.get('merged_map') or ''
             store.write_user(self.doc, self.me, latest)
         core.run_in_transaction(self.doc, name, write)
         common.mapping_changed()
@@ -1272,43 +1284,33 @@ class ManagerWindow(forms.WPFWindow):
 
     def on_save_map(self, sender, args):
         def work():
-            self._write_work('Save mapping')
+            self._write_work('Save workset filters')
             self.reload_model_data()
             self.refresh_all()
-            self.status('Mapping saved. The watcher uses it now; sync to share it with the team.')
+            if self._page() == 3:
+                self._flt_page_shown()
+            self.rv_stale = True
+            self.status('Filters saved. Sync to share them with the team.')
         self._safe(work)
 
     def on_revert_map(self, sender, args):
         self.reload_model_data()
         self.fill_ws_grid()
-        self.fill_map_grid()
-        self.status('Unsaved mapping changes were undone.')
+        if self._page() == 3:
+            self._flt_page_shown()
+        self._flt_buttons()
+        self.status('Changes reverted.')
 
     # templates
     def on_export(self, sender, args):
-        path = forms.save_file(file_ext='json', default_name='IMM worksets mapping')
+        path = forms.save_file(file_ext='json', default_name='IMM workset filters')
         if not path:
             return
-        items = []
-        for key, ws in sorted(self.effective.items()):
-            if core.is_type_key(key):
-                # a type rule: saved by category plus "Family : Type" label
-                t = self.types.get(key)
-                info = self.categories.get(t.cat_key) if t is not None else None
-                if info is None:
-                    continue
-                items.append({'category': info.name, 'bic': info.bic, 'type': t.label,
-                              'workset': self.ws_name(ws)})
-                continue
-            info = self.categories.get(key)
-            if info is None:
-                continue
-            items.append({'category': info.name, 'bic': info.bic, 'workset': self.ws_name(ws)})
-        data = {'format': TEMPLATE_FORMAT, 'v': 1, 'mapping': items,
-                'never': [self.categories[k].bic for k in self.work['never'] if k in self.categories]}
+        data = {'format': TEMPLATE_FORMAT, 'v': 3, 'mapping': [], 'never': [],
+                'filters': self._flt_export_items()}
         with open(path, 'w') as f:
             json.dump(data, f, indent=1)
-        self.status('Exported {} mappings to {}'.format(len(items), path))
+        self.status(u'Exported {} to {}'.format(plural(len(data['filters']), 'filter'), path))
 
     def on_import(self, sender, args):
         path = forms.pick_file(file_ext='json')
@@ -1318,9 +1320,11 @@ class ManagerWindow(forms.WPFWindow):
             with open(path, 'r') as f:
                 data = json.load(f)
             items = data.get('mapping') or []
+            flt_items = data.get('filters') or []
         except Exception:
-            self.bar('That file is not an IMM mapping template.')
+            self.bar('That file is not an IMM workset template.', kind='danger')
             return
+        self._ensure_types()
         by_bic = dict((info.bic, key) for key, info in self.categories.items())
         by_name = dict((info.name.lower(), key) for key, info in self.categories.items())
         plan = []
@@ -1344,37 +1348,41 @@ class ManagerWindow(forms.WPFWindow):
             if core.workset_by_name(self.doc, name) is None:
                 missing.add(name)
         never = [by_bic[b] for b in data.get('never') or [] if b in by_bic]
-        self.import_plan = (plan, never)
+        for name in self._flt_import_worksets(flt_items):
+            if core.workset_by_name(self.doc, name) is None:
+                missing.add(name)
+        self.import_plan = (plan, never, flt_items)
         if missing:
             names = sorted(missing)
-            self.bar('The template uses {} workset(s) that this model does not have: {}.'.format(
-                len(names), ', '.join(names[:8]) + (' ...' if len(names) > 8 else '')),
+            self.bar(u'The template uses {} that this model does not have: {}.'.format(
+                plural(len(names), 'workset'), ', '.join(names[:8]) + (' ...' if len(names) > 8 else '')),
                 yes=lambda: self._apply_import(True), yes_text='Create them',
-                alt=lambda: self._apply_import(False), alt_text='Skip those', no_text='Cancel')
+                alt=lambda: self._apply_import(False), alt_text='Skip them', no_text='Cancel', kind='info')
         else:
             self._safe(self._apply_import, False)
 
     def _apply_import(self, create_missing):
-        plan, never = self.import_plan
+        plan, never, flt_items = self.import_plan
         created = 0
         if create_missing:
-            for name in sorted(set(n for k, n in plan)):
+            for name in sorted(set(n for k, n in plan) | self._flt_import_worksets(flt_items)):
                 if core.workset_by_name(self.doc, name) is None:
                     core.create_workset(self.doc, name)
                     created += 1
-        applied = 0
+        # filters first, then an older template's category mapping becomes filters too
+        n_flt = self._flt_import(flt_items)
+        pairs = []
         for key, name in plan:
             ws = core.workset_by_name(self.doc, name)
-            if ws is None:
-                continue
-            self.work['mapping'][key] = ws.Id.IntegerValue
-            if key in self.work['never']:
-                self.work['never'].remove(key)
-            applied += 1
-        for key in never:
-            if key not in self.work['never'] and key not in self.work['mapping']:
-                self.work['never'].append(key)
-        self._changed('Template: {} mappings applied, {} worksets created.'.format(applied, created))
+            if ws is not None:
+                pairs.append((key, ws.Id.IntegerValue))
+        n_map = self._flt_from_mapping(pairs, overwrite=True) if pairs else 0
+        self._flt_renumber()
+        self._flt_dirty()
+        self._changed(u'Template: {} added or updated, {} created.'.format(
+            plural(n_flt + n_map, 'filter'), plural(created, 'workset')))
+        if self._page() == 3:
+            self._flt_page_shown()
 
     # ------------------------------------------------------------------
     # Activity page
@@ -1386,7 +1394,7 @@ class ManagerWindow(forms.WPFWindow):
             row.t = item.get('t') or ''
             row.when = common.local_time_text(row.t)
             row.who = 'You' if item.get('kind') in ('moved', 'blocked') else ''
-            row.what = item.get('text') or ''
+            row.what = fix_plurals(item.get('text') or '')
             row.model = item.get('model') or ''
             rows.append(row)
         mine_ws = set(store.my_worksets(self.claims, self.me))
@@ -1403,23 +1411,17 @@ class ManagerWindow(forms.WPFWindow):
                 row.when = common.local_time_text(row.t)
                 row.who = 'You' if user == self.me else user
                 verb = 'placed' if item.get('k') == 'add' else 'changed'
-                row.what = u'{} {} element(s) on "{}"'.format(verb, item.get('n'), self.ws_name(ws))
+                row.what = u'{} {} on "{}"'.format(verb, n_elements(item.get('n')), self.ws_name(ws))
                 row.model = self.doc.Title
                 rows.append(row)
         rows.extend(extra or [])
         rows.sort(key=lambda r: r.t, reverse=True)
         self.gridAct.ItemsSource = rows
 
-    def on_act_refresh(self, sender, args):
-        def work():
-            self._reload_keep_work()
-            self.status('Activity refreshed.')
-        self._safe(work)
-
     def on_act_clear(self, sender, args):
         common.clear_activity()
         self.fill_activity()
-        self.status('Your local log was cleared.')
+        self.status('Log cleared.')
 
     def on_scan(self, sender, args):
         def work():
@@ -1450,38 +1452,71 @@ class ManagerWindow(forms.WPFWindow):
                 row.t = '9999'
                 row.when = 'Just checked'
                 row.who = who
-                row.what = u'last changed {} element(s) on "{}"'.format(n, self.ws_name(wid))
+                row.what = u'last changed {} on "{}"'.format(n_elements(n), self.ws_name(wid))
                 row.model = self.doc.Title
                 extra.append(row)
             self.fill_activity(extra)
-            self.status('Checked {} element(s) on your worksets. {} were last changed by '
-                        'someone else.'.format(looked, sum(found.values())))
+            self.status('Checked {} on your worksets. {} were last changed by '
+                        'someone else.'.format(n_elements(looked), sum(found.values())))
         self._safe(work)
 
     # ------------------------------------------------------------------
     # closing
     # ------------------------------------------------------------------
-    def on_close(self, sender, args):
-        self.Close()
-
     def on_closing(self, sender, args):
-        if self.dirty and not self.allow_close:
+        if self.allow_close:
+            return
+        if self.dirty:
             args.Cancel = True
-            self.show_page(1)
-            self.bar('You have mapping changes that are not saved yet.',
+            if self._page() != 3:
+                self.show_page(3)
+            self.bar('Your filter changes are not saved.',
                      yes=self._save_and_close, yes_text='Save and close',
-                     alt=self._discard_and_close, alt_text='Discard', no_text='Keep editing')
+                     alt=self._discard_and_close, alt_text='Discard', no_text='Cancel')
+        elif self.cat_has_edits():
+            args.Cancel = True
+            if self._page() != 5:
+                self.show_page(5)
+            self.bar('Your workset changes are not applied.',
+                     yes=self._apply_and_close, yes_text='Apply and close',
+                     alt=self._drop_and_close, alt_text='Discard', no_text='Cancel')
 
     def _save_and_close(self):
-        self._write_work('Save mapping')
-        self.allow_close = True
-        self.Close()
+        self._write_work('Save workset filters')
+        self.Close()        # asks next about changes not applied on By category
 
     def _discard_and_close(self):
+        self.dirty = False
+        self.Close()
+
+    def _apply_and_close(self):
+        self._cat_apply()
+        self.allow_close = True
+        self.Close()
+
+    def _drop_and_close(self):
+        self.cat_pending = {}
         self.allow_close = True
         self.Close()
 
 
-def show(uiapp, start_tab=0):
-    window = ManagerWindow(uiapp, start_tab)
+def open_manager(uiapp, start_tab=0, review_ws=None):
+    """The ribbon buttons: open the Manager in the watcher (it stays open
+    while you work in Revit), or modal when the watcher is not running.
+    start_tab 4 is the Review page, on review_ws (None: the worst workset)."""
+    action = common.shared_get('OPEN_WS_MANAGER')
+    if action is not None and common.watcher_running():
+        action.Invoke(int(start_tab), -1 if review_ws is None else int(review_ws))
+        return
+    show(uiapp, start_tab, review_ws)
+
+
+def show(uiapp, start_tab=0, review_ws=None):
+    window = ManagerWindow(uiapp, start_tab, review_ws=review_ws)
     window.ShowDialog()
+    action = window.after_close
+    if action is not None:
+        try:
+            action(uiapp)
+        except Exception as ex:
+            forms.alert(_sentence(ex), title='IMM Workset Manager')

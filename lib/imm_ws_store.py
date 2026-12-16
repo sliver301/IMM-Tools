@@ -14,7 +14,9 @@ Record layout (JSON):
   "never":    [<category id>, ...],
   "acked":    {"<category id>": [<their workset id>, ...]},
   "claims":   {"<workset id>": "private" | "shared"},
-  "activity": [{"t": iso, "ws": <workset id>, "n": 12, "k": "add"|"edit"}]
+  "activity": [{"t": iso, "ws": <workset id>, "n": 12, "k": "add"|"edit"}],
+  "filters":  [<rule-based filter>, ...],   (see imm_ws_filters)
+  "gone":     {"<filter id>": iso}          deleted filters
 }
 """
 import json
@@ -80,6 +82,10 @@ def empty_record(user):
     return {
         'v': 1, 'user': user, 'saved': '',
         'mapping': {}, 'never': [], 'acked': {}, 'claims': {}, 'activity': [],
+        'filters': [], 'gone': {}, 'auto_seen': [],
+        'merged_map': '',   # when my category mapping became filters
+        'approved': {},     # {element id: {'ws': id, 't': iso}} may stay off its filter's workset
+        'unapproved': {},   # {element id: iso} approval taken back (see imm_ws_audit)
     }
 
 
@@ -93,7 +99,10 @@ def _normalize(data, user):
     mapping = {}
     for key, value in (rec.get('mapping') or {}).items():
         try:
-            mapping[str(int(key))] = int(value)
+            if str(key).startswith('t'):       # a type rule: t<type id>
+                mapping['t{}'.format(int(str(key)[1:]))] = int(value)
+            else:
+                mapping[str(int(key))] = int(value)
         except Exception:
             pass
     rec['mapping'] = mapping
@@ -121,6 +130,16 @@ def _normalize(data, user):
     rec['claims'] = claims
     if not isinstance(rec.get('activity'), list):
         rec['activity'] = []
+    import imm_ws_filters as wsf
+    rec['filters'] = [f for f in (wsf.clean_filter(x) for x in rec.get('filters') or []) if f]
+    gone = {}
+    for key, value in (rec.get('gone') or {}).items():
+        gone[str(key)] = str(value)
+    rec['gone'] = gone
+    rec['auto_seen'] = sorted(set(str(x) for x in rec.get('auto_seen') or []))
+    for key in ('approved', 'unapproved'):
+        if not isinstance(rec.get(key), dict):
+            rec[key] = {}
     rec['user'] = user
     return rec
 

@@ -39,6 +39,15 @@ DEFAULT_SETTINGS = {
     'notify_mapping': True,       # adopted mappings and mapping conflicts
     'checkout_on_claim': False,   # private claim also makes the workset editable
     'follow_notice': False,       # small notice each time follow mode switches
+    'auto_category_filters': True,  # a workset filter for each category used in the model
+    'audit_notice': True,         # after open / Sync: report elements on the wrong workset
+    'types_notice': True,         # explain the Types tab the first time it is used
+    'review_group': 'category',   # Review window grouping: none, category, type, level, filter
+    'review_autoview': False,     # Review window: go to a highlighted element after 3 s (Settings)
+    'review_itemize': True,       # Review window: one row per element (off: one row per kind)
+    'flt_used_only': True,        # Workset filters: list only the categories used in the model
+    # the options of the New workset panel, as last used
+    'new_ws': {'visible': True, 'active': False, 'claim': True, 'relinquish': False},
 }
 
 MAX_ACTIVITY = 300
@@ -250,6 +259,94 @@ def set_live(state):
     settings = load_settings()
     settings['live'] = bool(state)
     _write_json(SETTINGS_FILE, settings)
+
+
+_LIVE_FOLDER = []
+
+
+def _live_button_folder():
+    """The Live Watcher bundle folder of this extension (holds on/off icons)."""
+    if _LIVE_FOLDER:
+        return _LIVE_FOLDER[0]
+    found = None
+    for root, dirs, _files in os.walk(EXT_DIR):
+        for d in dirs:
+            if d.lower().startswith('live watcher.'):
+                found = os.path.join(root, d)
+                break
+        if found:
+            break
+    _LIVE_FOLDER.append(found)
+    return found
+
+
+def _ribbon_items(item):
+    """Every ribbon item under a pyRevit tab / panel / stack."""
+    try:
+        children = list(item)
+    except Exception:
+        children = []
+    for child in children:
+        yield child
+        for sub in _ribbon_items(child):
+            yield sub
+
+
+def sync_live_icon(state=None):
+    """Show the real watcher state on this extension's Live Watcher button.
+
+    pyRevit's loader puts the bundle's default icon back after start-up and on
+    theme changes, so the watcher calls this when Revit is idle. Only the
+    button of THIS extension is touched (another tab may have a copy of it).
+    Returns True when the icon was set.
+    """
+    if state is None:
+        state = is_live()
+    folder = _live_button_folder()
+    if not folder:
+        return False
+    name = 'on' if state else 'off'
+    icon = os.path.join(folder, name + '.png')
+    if is_dark_theme() and os.path.exists(os.path.join(folder, name + '.dark.png')):
+        icon = os.path.join(folder, name + '.dark.png')
+    done = False
+    try:
+        from pyrevit.coreutils.ribbon import ICON_LARGE
+        for item in _live_buttons():
+            try:
+                item.set_icon(icon, icon_size=ICON_LARGE)
+                done = True
+            except Exception:
+                del _LIVE_BUTTONS[:]     # stale after a pyRevit reload: search again
+    except Exception:
+        pass
+    return done
+
+
+_LIVE_BUTTONS = []
+
+
+def _live_buttons():
+    """This extension's Live Watcher ribbon button(s), found once (the ribbon
+    walk takes most of a second)."""
+    if _LIVE_BUTTONS:
+        return list(_LIVE_BUTTONS)
+    ext_name = os.path.basename(EXT_DIR)
+    if ext_name.lower().endswith('.extension'):
+        ext_name = ext_name[:-len('.extension')]
+    asm_tail = ('_' + ext_name + '.dll').lower()
+    from pyrevit.coreutils.ribbon import get_current_ui
+    for tab in get_current_ui().get_pyrevit_tabs():
+        for item in _ribbon_items(tab):
+            try:
+                api = item.get_rvtapi_object()
+                cls = (api.ClassName or '').lower()
+                asm = (api.AssemblyName or '').lower()
+            except Exception:
+                continue
+            if cls.endswith('livewatcher') and asm.endswith(asm_tail):
+                _LIVE_BUTTONS.append(item)
+    return list(_LIVE_BUTTONS)
 
 
 def watcher_running():

@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Personal settings of the Workset Manager: placement mode, the switch
-suggestion, notices and claims. Saved on this PC only."""
+"""Personal workset settings: live watcher, placing, notices, filters and
+claims. Saved on this PC only."""
 __title__ = 'Settings'
 __author__ = 'IMM'
 
@@ -11,23 +11,17 @@ clr.AddReference('PresentationCore')
 clr.AddReference('PresentationFramework')
 clr.AddReference('WindowsBase')
 from System.Windows import Visibility
-from System.Windows.Media import BrushConverter
 
 from pyrevit import forms
 
 import imm_ws_common as common
-
-DARK = {'Bg': '#1E2228', 'Card': '#2B2F36', 'Line': '#3D434C', 'Fg': '#F0F3F6',
-        'Fg2': '#B3BCC6', 'Accent': '#4C8DFF', 'Hover': '#353B44'}
+import imm_ws_theme as theme
 
 
 class SettingsWindow(forms.WPFWindow):
     def __init__(self, xaml_file):
-        forms.WPFWindow.__init__(self, xaml_file)
-        if common.is_dark_theme():
-            conv = BrushConverter()
-            for key, value in DARK.items():
-                self.Resources[key] = conv.ConvertFromString(value)
+        # the same look as the Workset Manager (imm_ws_theme.xaml)
+        forms.WPFWindow.__init__(self, theme.load(xaml_file), literal_string=True)
         self.btnSave.Click += self.on_save
         self.btnCancel.Click += lambda s, e: self.Close()
         self.btnDefaults.Click += lambda s, e: self.fill(dict(common.DEFAULT_SETTINGS))
@@ -36,6 +30,8 @@ class SettingsWindow(forms.WPFWindow):
     def fill(self, s):
         self.rbReassign.IsChecked = s['mode'] == common.MODE_REASSIGN
         self.rbFollow.IsChecked = s['mode'] == common.MODE_FOLLOW
+        self.chkLive.IsChecked = bool(s.get('live', True))
+        self.chkAudit.IsChecked = bool(s.get('audit_notice', True))
         self.chkFollowNotice.IsChecked = bool(s['follow_notice'])
         self.chkNudge.IsChecked = bool(s['nudge_enabled'])
         self.tbThreshold.Text = str(s['nudge_threshold'])
@@ -46,6 +42,8 @@ class SettingsWindow(forms.WPFWindow):
         self.chkMapping.IsChecked = bool(s['notify_mapping'])
         self.tbSeconds.Text = str(s['notice_seconds'])
         self.chkCheckout.IsChecked = bool(s['checkout_on_claim'])
+        self.chkAutoFilters.IsChecked = bool(s.get('auto_category_filters', True))
+        self.chkReviewAuto.IsChecked = bool(s.get('review_autoview', False))
 
     def _int(self, box, low, high, label):
         try:
@@ -53,17 +51,18 @@ class SettingsWindow(forms.WPFWindow):
         except Exception:
             value = None
         if value is None or value < low or value > high:
-            raise ValueError('{} must be a whole number from {} to {}.'.format(label, low, high))
+            raise ValueError('{}: enter a whole number from {} to {}.'.format(label, low, high))
         return value
 
     def on_save(self, sender, args):
         try:
-            threshold = self._int(self.tbThreshold, 2, 50, 'The number of placements')
-            seconds = self._int(self.tbSeconds, 2, 30, 'The notice time')
+            threshold = self._int(self.tbThreshold, 2, 50, 'Placements in a row')
+            seconds = self._int(self.tbSeconds, 2, 30, 'Notice time')
         except ValueError as ex:
             self.txtError.Text = str(ex)
             self.txtError.Visibility = Visibility.Visible
             return
+        self.txtError.Visibility = Visibility.Collapsed
         settings = common.load_settings()
         settings.update({
             'mode': common.MODE_FOLLOW if self.rbFollow.IsChecked else common.MODE_REASSIGN,
@@ -77,8 +76,15 @@ class SettingsWindow(forms.WPFWindow):
             'notify_mapping': bool(self.chkMapping.IsChecked),
             'notice_seconds': seconds,
             'checkout_on_claim': bool(self.chkCheckout.IsChecked),
+            'auto_category_filters': bool(self.chkAutoFilters.IsChecked),
+            'audit_notice': bool(self.chkAudit.IsChecked),
+            'review_autoview': bool(self.chkReviewAuto.IsChecked),
         })
         common.save_settings(settings)
+        live = bool(self.chkLive.IsChecked)
+        if live != common.is_live():
+            common.set_live(live)          # same as pressing the Live Watcher button
+            common.sync_live_icon(live)
         self.Close()
 
 

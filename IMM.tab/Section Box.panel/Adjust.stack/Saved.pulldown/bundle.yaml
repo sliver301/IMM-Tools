@@ -1,0 +1,5 @@
+tooltip: |-
+  Named section boxes: save the current box under a name, or load one back.
+layout:
+  - Save Box
+  - Load Box

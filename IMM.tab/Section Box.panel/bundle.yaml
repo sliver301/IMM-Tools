@@ -1,9 +1,10 @@
-# Large Toggle, the Box stack, large History, then the Saved stack (Save Box / Load Box).
+# Compact layout (2026-11-24): big Create, then two small stacks.
+#   View stack:   Box View / Toggle / History
+#   Adjust stack: Grow / Shrink / Saved (menu: Save Box, Load Box)
 # ">>>>>" puts Settings in the panel's slide-out (small arrow at the bottom of the panel).
 layout:
-  - Toggle
-  - Box
-  - History
-  - Saved
+  - Create
+  - View
+  - Adjust
   - ">>>>>"
   - Settings

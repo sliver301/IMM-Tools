@@ -9,8 +9,8 @@ from Autodesk.Revit.DB import (
     BuiltInCategory, BuiltInParameter, CategoryType, DeleteWorksetOption,
     DeleteWorksetSettings, ElementWorksetFilter, FilteredElementCollector,
     FilteredWorksetCollector, RelinquishOptions, SynchronizeWithCentralOptions,
-    Transaction, TransactWithCentralOptions, Workset, WorksetId, WorksetKind,
-    WorksetTable, WorksharingUtils
+    Transaction, TransactWithCentralOptions, Workset, WorksetDefaultVisibilitySettings,
+    WorksetId, WorksetKind, WorksetTable, WorksharingUtils
 )
 
 import imm_ws_common as common
@@ -118,14 +118,21 @@ def name_is_free(doc, name):
         return workset_by_name(doc, name) is None
 
 
-def create_workset(doc, name):
+def create_workset(doc, name, visible=True):
+    """visible: shown in all views by default (Revit's own default)."""
     name = (name or '').strip()
     if not name:
         raise Exception('Type a name for the new workset.')
     if not name_is_free(doc, name):
         raise Exception('A workset called "{}" already exists.'.format(name))
-    return run_in_transaction(doc, 'Create workset',
-                              lambda: Workset.Create(doc, name))
+
+    def make():
+        ws = Workset.Create(doc, name)
+        if not visible:
+            WorksetDefaultVisibilitySettings.GetWorksetDefaultVisibilitySettings(doc) \
+                .SetWorksetVisibility(ws.Id, False)
+        return ws
+    return run_in_transaction(doc, 'Create workset', make)
 
 
 def rename_workset(doc, ws_id, name):
@@ -149,17 +156,30 @@ def delete_workset(doc, ws_id, move_to_id=None):
     try:
         if not WorksetTable.CanDeleteWorkset(doc, wid, settings):
             raise Exception('Revit does not allow deleting this workset right now. '
-                            'It must be editable by you (or free), it cannot be the '
-                            'active workset, and nobody may have its elements borrowed.')
+                            'Nobody else may have it checked out or have any of its '
+                            'elements borrowed. Sync, then try again.')
     except Exception as ex:
         if 'Revit does not allow' in str(ex):
             raise
     _flex(doc, 'Delete workset', lambda: WorksetTable.DeleteWorkset(doc, wid, settings))
 
 
+def _central(func):
+    """Run a call that talks to the central model. Revit reports an
+    unreachable or busy central model as "An internal error has occurred",
+    which tells nobody anything: say what it means."""
+    try:
+        return func()
+    except Exception as ex:
+        text = u'{}'.format(ex)
+        if 'internal error' in text.lower() or not text.strip():
+            raise Exception(u'Revit could not reach the central model.')
+        raise
+
+
 def checkout(doc, ws_ids):
     wanted = List[WorksetId]([WorksetId(int(i)) for i in ws_ids])
-    got = WorksharingUtils.CheckoutWorksets(doc, wanted)
+    got = _central(lambda: WorksharingUtils.CheckoutWorksets(doc, wanted))
     return set(w.IntegerValue for w in got)
 
 
@@ -170,12 +190,23 @@ def sync(doc, comment='', relinquish_everything=False):
     swc.SaveLocalBefore = False
     swc.SaveLocalAfter = True
     swc.Comment = comment or 'IMM Workset Manager'
-    doc.SynchronizeWithCentral(twc, swc)
+    _central(lambda: doc.SynchronizeWithCentral(twc, swc))
 
 
 def relinquish_all(doc):
-    return WorksharingUtils.RelinquishOwnership(
-        doc, RelinquishOptions(True), TransactWithCentralOptions())
+    return _central(lambda: WorksharingUtils.RelinquishOwnership(
+        doc, RelinquishOptions(True), TransactWithCentralOptions()))
+
+
+def relinquish_worksets(doc, ws_ids, me):
+    """Give back just these user worksets. Revit relinquishes all your user
+    worksets at once, so the others you had are checked out again."""
+    keep = [ws.Id for ws in owned_by_me(doc, me) if ws.Id.IntegerValue not in set(int(i) for i in ws_ids)]
+    options = RelinquishOptions(False)
+    options.UserWorksets = True
+    _central(lambda: WorksharingUtils.RelinquishOwnership(doc, options, TransactWithCentralOptions()))
+    if keep:
+        _central(lambda: WorksharingUtils.CheckoutWorksets(doc, List[WorksetId](keep)))
 
 
 def owned_by_me(doc, me):
@@ -186,7 +217,7 @@ def owned_by_me(doc, me):
 # Categories
 # --------------------------------------------------------------------------
 EXTRA_BICS = ['OST_Grids', 'OST_Levels', 'OST_RvtLinks', 'OST_VolumeOfInterest',
-              'OST_CLines']
+              'OST_CLines', 'OST_Elev']
 
 DATUM_BICS = set(EXTRA_BICS)
 
@@ -196,7 +227,49 @@ SKIP_BICS = set([
     'OST_HVAC_Zones', 'OST_ElectricalLoadClassifications', 'OST_PipeMaterials',
     'OST_ColorFillSchema', 'OST_SectionBox', 'OST_Viewers', 'OST_Views',
     'OST_AnalyticalNodes', 'OST_MEPSystemZone', 'OST_ElectricalDemandFactorDefinitions',
+    # settings, results and parts of other elements: nobody places these
+    'OST_RoutingPreferences', 'OST_ElectricalInternalCircuits', 'OST_ElectricalCircuit',
+    'OST_AnalysisResults', 'OST_AnalysisDisplayStyle', 'OST_DataExchanges',
+    'OST_MechanicalEquipmentSet', 'OST_RebarShape', 'OST_ImportObjectStyles',
+    'OST_CurtainGrids', 'OST_CableTrayRun', 'OST_ConduitRun',
+    # drawn in a view (view-specific)
+    'OST_FilledRegion', 'OST_MaskingRegion',
 ])
+
+# parts of other elements: Revit keeps them on the workset of the element
+# they belong to (the railing, stair or curtain wall) and locks their own
+# workset, so they are never listed, counted or offered to filters
+LOCKED_BICS = [
+    'OST_StairsRailingBaluster', 'OST_RailingTopRail', 'OST_RailingHandRail',
+    'OST_RailingSupport', 'OST_RailingTermination', 'OST_RailingSystemTopRail',
+    'OST_RailingSystemHandRail', 'OST_RailingSystemSupport', 'OST_RailingSystemTermination',
+    'OST_StairsRuns', 'OST_StairsLandings', 'OST_StairsSupports',
+    'OST_CurtainWallPanels', 'OST_CurtainWallMullions',
+    'OST_CurtainGridsWall', 'OST_CurtainGridsRoof', 'OST_CurtainGridsSystem',
+    'OST_CurtainGridsCurtaSystem', 'OST_SitePropertyLineSegment',
+]
+SKIP_BICS.update(LOCKED_BICS)
+
+
+def locked_category_ids():
+    """Ids (ints) of the LOCKED_BICS categories."""
+    out = set()
+    for name in LOCKED_BICS:
+        bic = getattr(BuiltInCategory, name, None)
+        if bic is not None:
+            out.add(int(bic))
+    return out
+
+
+def _skipped_chain(cat):
+    """(top category, True when it or any parent is skipped)."""
+    node = cat
+    while True:
+        if bic_name(node) in SKIP_BICS:
+            return node, True
+        if node.Parent is None:
+            return node, False
+        node = node.Parent
 
 STRUCT_WORDS = ('Structural', 'Rebar', 'AreaRein', 'PathRein', 'FabricArea',
                 'FabricReinforcement', 'StructConnection', 'Truss', 'Coupler',
@@ -286,12 +359,82 @@ def is_mappable_element(doc, el):
     try:
         if el is None or el.ViewSpecific or el.Category is None:
             return False
+        # sketch lines and other Revit-internal subcategories: "<Sketch>", ...
+        cat = el.Category
+        if cat.Name.startswith('<'):
+            return False
+        top, skipped = _skipped_chain(cat)
+        if skipped:
+            return False
+        bic = bic_name(top)
+        if top.CategoryType != CategoryType.Model and bic not in DATUM_BICS:
+            return False
         ws = doc.GetWorksetTable().GetWorkset(el.WorksetId)
         if ws is None or ws.Kind != WorksetKind.UserWorkset:
             return False
         return True
     except Exception:
         return False
+
+
+def category_listable(cat, cache):
+    """Same category rule as is_mappable_element, decided once per category
+    (cache: {category id: bool}). Sketch lines ("<Stair/Ramp Sketch: ...>"),
+    annotations and other Revit internals are not listed."""
+    if cat is None:
+        return False
+    key = common.eid_int(cat.Id)
+    ok = cache.get(key)
+    if ok is None:
+        ok = False
+        try:
+            if not cat.Name.startswith('<'):
+                top, skipped = _skipped_chain(cat)
+                bic = bic_name(top)
+                ok = not skipped and (top.CategoryType == CategoryType.Model
+                                      or bic in DATUM_BICS)
+        except Exception:
+            ok = False
+        cache[key] = ok
+    return ok
+
+
+_LISTABLE = {}
+
+
+def listable_filter(doc):
+    """A Revit filter for every category (and sub-category, like line styles)
+    that category_listable accepts, so a collector does the work. Kept per
+    model until its categories change (it takes a second to build)."""
+    try:
+        key = (common.doc_key(doc), doc.Settings.Categories.Size)
+    except Exception:
+        key = None
+    hit = _LISTABLE.get(key) if key is not None else None
+    if hit is not None:
+        return hit
+    flt = _build_listable_filter(doc)
+    if key is not None:
+        if len(_LISTABLE) > 8:
+            _LISTABLE.clear()
+        _LISTABLE[key] = flt
+    return flt
+
+
+def _build_listable_filter(doc):
+    from System.Collections.Generic import List
+    from Autodesk.Revit.DB import ElementId, ElementMulticategoryFilter
+    cache, ids = {}, []
+    stack = list(doc.Settings.Categories)
+    while stack:
+        cat = stack.pop()
+        try:
+            if category_listable(cat, cache):
+                ids.append(cat.Id)
+            stack.extend(list(cat.SubCategories))
+        except Exception:
+            continue
+    return ElementMulticategoryFilter(List[ElementId](ids)) if ids else None
 
 
 def partition_param(el):
@@ -339,71 +482,208 @@ def learn_from_model(doc, categories, counts, progress=None):
 
 # Name matching -----------------------------------------------------------
 # Words and abbreviations people use in workset names, per category.
+# A word listed under two categories gives no suggestion on its own (a tie).
 ABBREVIATIONS = {
-    'OST_Walls': ['wall', 'wal', 'wl', 'wll', 'wls'],
-    'OST_Doors': ['door', 'dor', 'dr', 'drs', 'dors', 'doo'],
-    'OST_Windows': ['window', 'win', 'wn', 'wnd', 'wdw', 'wind', 'wins'],
-    'OST_Floors': ['floor', 'flr', 'fl', 'slab', 'slb', 'sb', 'flooring', 'screed', 'topping'],
-    'OST_Ceilings': ['ceiling', 'clg', 'ceil', 'cei', 'soffit'],
-    'OST_Roofs': ['roof', 'rf', 'rof', 'roofing'],
-    'OST_Columns': ['column', 'col', 'clm', 'clmn', 'cols', 'clms'],
-    'OST_StructuralColumns': ['column', 'col', 'clm', 'clmn', 'cols', 'clms', 'sc'],
-    'OST_StructuralFraming': ['beam', 'bm', 'bms', 'framing', 'frm', 'frame', 'girder', 'purlin', 'bracing'],
-    'OST_StructuralFoundation': ['foundation', 'fdn', 'fnd', 'fdtn', 'found', 'footing', 'ftg',
-                                 'raft', 'pile', 'pilecap', 'pc', 'mat'],
-    'OST_Stairs': ['stair', 'stairs', 'stairway', 'staircase', 'stc'],
-    'OST_StairsRailing': ['railing', 'rail', 'rlg', 'rails', 'handrail', 'hr', 'balustrade', 'guardrail'],
-    'OST_Ramps': ['ramp', 'rmp'],
-    'OST_CurtainWallPanels': ['curtain', 'cw', 'cwall', 'facade', 'fcd', 'fac', 'glazing', 'cladding', 'envelope'],
-    'OST_CurtainWallMullions': ['curtain', 'cw', 'cwall', 'facade', 'fcd', 'fac', 'mullion', 'mull',
-                                'glazing', 'cladding', 'envelope'],
-    'OST_Furniture': ['furniture', 'furn', 'fur', 'ffe', 'ff'],
-    'OST_FurnitureSystems': ['furniture', 'furn', 'fur', 'ffe'],
-    'OST_Casework': ['casework', 'cwk', 'joinery', 'millwork', 'cabinet', 'kitchen'],
-    'OST_GenericModel': ['generic', 'gm', 'gen'],
-    'OST_Mass': ['mass', 'massing'],
-    'OST_Toposolid': ['topo', 'toposolid', 'topography', 'terrain', 'site'],
-    'OST_Topography': ['topo', 'topography', 'terrain', 'site'],
-    'OST_Site': ['site'],
-    'OST_Parking': ['parking', 'park', 'prk'],
-    'OST_Planting': ['planting', 'plant', 'landscape', 'landscaping', 'lsc', 'trees', 'tree'],
-    'OST_Entourage': ['entourage', 'ent', 'people'],
-    'OST_SpecialityEquipment': ['specialty', 'speciality', 'spec', 'equipment', 'eqp', 'equip'],
-    'OST_PlumbingFixtures': ['plumbing', 'plumb', 'plb', 'sanitary', 'san', 'fixture', 'wc'],
-    'OST_LightingFixtures': ['lighting', 'light', 'ltg', 'lgt', 'lights'],
-    'OST_LightingDevices': ['lighting', 'light', 'ltg', 'switch'],
-    'OST_ElectricalFixtures': ['electrical', 'elec', 'ele', 'power', 'socket'],
-    'OST_ElectricalEquipment': ['electrical', 'elec', 'ele', 'power', 'panel', 'db'],
-    'OST_MechanicalEquipment': ['mechanical', 'mech', 'mec', 'hvac', 'equipment', 'eqp', 'equip', 'plant'],
-    'OST_DuctCurves': ['duct', 'dct', 'ducts', 'ductwork', 'hvac'],
-    'OST_DuctFitting': ['duct', 'dct', 'ductwork', 'hvac'],
-    'OST_DuctAccessory': ['duct', 'dct', 'ductwork', 'hvac'],
-    'OST_DuctTerminal': ['duct', 'dct', 'hvac', 'diffuser', 'grille', 'terminal', 'air'],
-    'OST_FlexDuctCurves': ['duct', 'dct', 'ductwork', 'hvac'],
-    'OST_PipeCurves': ['pipe', 'pp', 'pipes', 'piping', 'plumbing', 'plb', 'drainage', 'water'],
-    'OST_PipeFitting': ['pipe', 'pp', 'piping', 'plumbing', 'plb'],
-    'OST_PipeAccessory': ['pipe', 'pp', 'piping', 'plumbing', 'plb', 'valve'],
-    'OST_FlexPipeCurves': ['pipe', 'pp', 'piping', 'plumbing'],
-    'OST_Sprinklers': ['sprinkler', 'spr', 'sprk', 'fire', 'fp', 'ff', 'firefighting'],
-    'OST_CableTray': ['cable', 'tray', 'ct', 'cabletray', 'containment'],
-    'OST_CableTrayFitting': ['cable', 'tray', 'ct', 'cabletray', 'containment'],
-    'OST_Conduit': ['conduit', 'cnd', 'cdt', 'containment'],
-    'OST_ConduitFitting': ['conduit', 'cnd', 'cdt', 'containment'],
-    'OST_FireAlarmDevices': ['fire', 'alarm', 'fa'],
-    'OST_Grids': ['grid', 'grd', 'datum', 'datums'],
-    'OST_Levels': ['level', 'lvl', 'lev', 'datum', 'datums'],
-    'OST_CLines': ['reference', 'ref', 'rp', 'datum', 'datums'],
-    'OST_VolumeOfInterest': ['scope', 'scopebox', 'datum', 'datums'],
-    'OST_RvtLinks': ['link', 'links', 'lnk', 'rvt', 'linked'],
-    'OST_Rooms': ['room', 'rm', 'rooms'],
-    'OST_Lines': ['line', 'lines', 'ln', 'detail'],
-    'OST_ShaftOpening': ['shaft', 'opening', 'opn'],
-    'OST_Rebar': ['rebar', 'reinforcement', 'reinf', 'rft', 'rbr'],
-    'OST_AreaRein': ['rebar', 'reinforcement', 'reinf', 'rft'],
-    'OST_PathRein': ['rebar', 'reinforcement', 'reinf', 'rft'],
+    # ---- architecture ------------------------------------------------
+    'OST_Walls': ['wall', 'walls', 'wal', 'wl', 'wll', 'wls', 'wlls', 'partition', 'blockwork', 'block',
+                  'blk', 'masonry', 'msn', 'brick', 'brk', 'drywall', 'gyp', 'gypsum'],
+    'OST_Doors': ['door', 'doors', 'dor', 'dr', 'drs', 'dors', 'doo', 'dore', 'dwr', 'dooor', 'entrance',
+                  'gate', 'gat', 'shutter', 'rollershutter'],
+    'OST_Windows': ['window', 'windows', 'win', 'wn', 'wnd', 'wdw', 'wind', 'wins', 'wndw', 'wds', 'wdo',
+                    'wi', 'skylight', 'louver', 'louvre', 'lvr'],
+    'OST_Floors': ['floor', 'floors', 'flr', 'flrs', 'fl', 'flo', 'slab', 'slabs', 'slb', 'sb', 'sl',
+                   'flooring', 'screed', 'scr', 'topping', 'tiling', 'tile', 'pavement', 'paving', 'deck'],
+    'OST_Ceilings': ['ceiling', 'ceilings', 'clg', 'clgs', 'ceil', 'cei', 'cln', 'soffit', 'sof',
+                     'suspended', 'falseceiling', 'fc', 'gypsumceiling', 'acoustic'],
+    'OST_Roofs': ['roof', 'roofs', 'rf', 'rof', 'roofing', 'rfg', 'canopy', 'cnp', 'pergola'],
+    'OST_RoofSoffit': ['soffit', 'sof', 'roof', 'rf', 'eave'],
+    'OST_Fascia': ['fascia', 'fas', 'roof', 'rf'],
+    'OST_Gutter': ['gutter', 'gut', 'gtr', 'roof', 'rf', 'drainage'],
+    'OST_EdgeSlab': ['slabedge', 'edge', 'edg', 'slab', 'slb'],
+    'OST_Cornices': ['sweep', 'swp', 'cornice', 'crn', 'moulding', 'molding', 'skirting', 'skt'],
+    'OST_Reveals': ['reveal', 'rvl', 'groove'],
+    'OST_Columns': ['column', 'columns', 'col', 'cols', 'clm', 'clms', 'clmn', 'clmns', 'pillar',
+                    'pilaster', 'archcolumn'],
+    'OST_Stairs': ['stair', 'stairs', 'stairway', 'staircase', 'stc', 'stcs', 'sta', 'strs', 'step',
+                   'steps', 'flight', 'landing', 'ldg'],
+    'OST_StairsRuns': ['stair', 'run', 'flight'],
+    'OST_StairsLandings': ['stair', 'landing', 'ldg'],
+    'OST_StairsSupports': ['stair', 'stringer', 'support'],
+    'OST_StairsRailing': ['railing', 'railings', 'rail', 'rails', 'rlg', 'rlgs', 'rl', 'handrail', 'hr',
+                          'hrl', 'balustrade', 'bal', 'baluster', 'guardrail', 'barrier', 'fence',
+                          'fencing'],
+    'OST_Railings': ['railing', 'railings', 'rail', 'rlg', 'handrail', 'hr', 'balustrade', 'guardrail'],
+    'OST_Ramps': ['ramp', 'ramps', 'rmp', 'rp', 'slope'],
+    'OST_CurtaSystem': ['curtain', 'cw', 'cwall', 'facade', 'fcd', 'fac', 'glazing', 'glz', 'cladding',
+                        'clad', 'envelope', 'env', 'curtainsystem', 'cs'],
+    'OST_CurtainWallPanels': ['curtain', 'cw', 'cwall', 'cwp', 'panel', 'pnl', 'facade', 'fcd', 'fac',
+                              'glazing', 'glz', 'glass', 'gls', 'cladding', 'clad', 'envelope', 'env',
+                              'storefront', 'sf'],
+    'OST_CurtainWallMullions': ['curtain', 'cw', 'cwall', 'cwm', 'facade', 'fcd', 'fac', 'mullion',
+                                'mullions', 'mull', 'mul', 'mln', 'glazing', 'glz', 'cladding', 'clad',
+                                'envelope', 'env', 'frame'],
+    'OST_Furniture': ['furniture', 'furn', 'fur', 'frn', 'fn', 'ffe', 'ff', 'ffande', 'loose', 'chair',
+                      'table', 'desk', 'sofa', 'bed'],
+    'OST_FurnitureSystems': ['furniture', 'furn', 'fur', 'frn', 'ffe', 'workstation', 'wks'],
+    'OST_Casework': ['casework', 'cwk', 'csw', 'case', 'joinery', 'jnr', 'join', 'millwork', 'mlw',
+                     'cabinet', 'cabinets', 'cab', 'cabs', 'kitchen', 'ktn', 'kit', 'wardrobe', 'counter',
+                     'vanity'],
+    'OST_GenericModel': ['generic', 'gen', 'gm', 'gnr', 'gmodel', 'genericmodel', 'misc', 'miscellaneous',
+                         'other', 'others', 'general'],
+    'OST_Mass': ['mass', 'massing', 'mas', 'ms', 'volume', 'envelope', 'concept'],
+    'OST_Toposolid': ['topo', 'toposolid', 'topography', 'terrain', 'ter', 'site', 'ground', 'land',
+                      'earth'],
+    'OST_Topography': ['topo', 'topography', 'terrain', 'ter', 'site', 'ground', 'land'],
+    'OST_Site': ['site', 'ste', 'landscape', 'hardscape'],
+    'OST_Hardscape': ['hardscape', 'hardscaping', 'hsc', 'paving', 'pav', 'site', 'landscape'],
+    'OST_Roads': ['road', 'roads', 'rd', 'street', 'carriageway', 'paving', 'site'],
+    'OST_Parking': ['parking', 'park', 'prk', 'pkg', 'car', 'carpark', 'garage'],
+    'OST_Planting': ['planting', 'plant', 'plants', 'pln', 'plt', 'landscape', 'landscaping', 'lsc', 'lnd',
+                     'softscape', 'trees', 'tree', 'green', 'greenery', 'vegetation'],
+    'OST_Entourage': ['entourage', 'ent', 'ntg', 'people', 'person', 'vehicle', 'vehicles', 'car', 'rpc'],
+    'OST_SpecialityEquipment': ['specialty', 'speciality', 'spec', 'spc', 'equipment', 'eqp', 'eqpt',
+                                'equip', 'eq', 'appliance', 'appliances', 'fixtures', 'accessories'],
+    'OST_FoodServiceEquipment': ['food', 'kitchen', 'ktn', 'catering', 'fse', 'equipment', 'eqp'],
+    'OST_MedicalEquipment': ['medical', 'med', 'hospital', 'clinic', 'equipment', 'eqp'],
+    'OST_Signage': ['signage', 'sign', 'signs', 'sgn', 'wayfinding'],
+    'OST_VerticalCirculation': ['vertical', 'circulation', 'lift', 'lifts', 'elevator', 'elevators',
+                                'elev', 'escalator', 'esc', 'vc', 'vtc'],
+    'OST_ShaftOpening': ['shaft', 'shafts', 'shf', 'opening', 'openings', 'opn', 'op', 'void', 'voids',
+                         'hole', 'cutout', 'penetration'],
+    'OST_Rooms': ['room', 'rooms', 'rm', 'rms', 'space', 'program', 'programme'],
+    'OST_MEPSpaces': ['space', 'spaces', 'spc', 'zone', 'mep', 'hvac'],
+    'OST_Lines': ['line', 'lines', 'ln', 'lns', 'modelline', 'ml', 'sketch'],
+    'OST_Parts': ['part', 'parts', 'prt', 'layer', 'layers'],
+    'OST_Assemblies': ['assembly', 'assemblies', 'asm', 'assy', 'prefab'],
+    'OST_TemporaryStructure': ['temporary', 'temp', 'tmp', 'formwork', 'scaffold', 'scaffolding',
+                               'shoring'],
+    'OST_ExpansionJoints': ['expansion', 'joint', 'joints', 'ej', 'movement'],
+    'OST_AudioVisualDevices': ['audio', 'visual', 'av', 'audiovisual', 'speaker', 'screen', 'projector'],
+    'OST_Coordination_Model': ['coordination', 'coord', 'nwc', 'nwd', 'navisworks', 'link', 'links'],
+    # ---- structure ---------------------------------------------------
+    'OST_StructuralColumns': ['column', 'columns', 'col', 'cols', 'clm', 'clms', 'clmn', 'clmns', 'sc',
+                              'scol', 'strcol', 'pier', 'post', 'stanchion'],
+    'OST_StructuralFraming': ['beam', 'beams', 'bm', 'bms', 'bem', 'beem', 'framing', 'frm', 'fram',
+                              'frame', 'frames', 'girder', 'girders', 'gdr', 'purlin', 'purlins', 'prl',
+                              'bracing', 'brace', 'braces', 'brc', 'joist', 'joists', 'jst', 'lintel',
+                              'lintels', 'lnt', 'rafter', 'rafters', 'truss', 'member', 'members'],
+    'OST_StructuralFoundation': ['foundation', 'foundations', 'fdn', 'fdns', 'fnd', 'fnds', 'fdtn', 'fndn',
+                                 'found', 'fou', 'footing', 'footings', 'ftg', 'ftgs', 'fting', 'raft',
+                                 'pile', 'piles', 'pilecap', 'pilecaps', 'pc', 'mat', 'isolated', 'strip',
+                                 'substructure', 'sub', 'basement', 'tiebeam', 'tb', 'grade', 'gradebeam'],
+    'OST_StructuralTruss': ['truss', 'trusses', 'trs', 'tr'],
+    'OST_StructuralStiffener': ['stiffener', 'stiffeners', 'stf', 'plate'],
+    'OST_StructConnections': ['connection', 'connections', 'conn', 'cnx', 'steel', 'stl', 'plate', 'bolt'],
+    'OST_StructuralFramingSystem': ['beamsystem', 'framing', 'joist'],
+    'OST_Rebar': ['rebar', 'rebars', 'rbr', 'reinforcement', 'reinf', 'rft', 'rnf', 'rein', 'bar', 'bars',
+                  'stirrup', 'stirrups'],
+    'OST_AreaRein': ['rebar', 'reinforcement', 'reinf', 'rft', 'rnf', 'rein', 'area'],
+    'OST_PathRein': ['rebar', 'reinforcement', 'reinf', 'rft', 'rnf', 'rein', 'path'],
     'OST_FabricAreas': ['rebar', 'reinforcement', 'reinf', 'rft', 'fabric', 'mesh'],
     'OST_FabricReinforcement': ['rebar', 'reinforcement', 'reinf', 'rft', 'fabric', 'mesh'],
-    'OST_StructConnections': ['connection', 'conn', 'steel'],
+    'OST_Coupler': ['coupler', 'couplers', 'cpl', 'rebar'],
+    # ---- MEP: mechanical / HVAC --------------------------------------
+    'OST_MechanicalEquipment': ['mechanical', 'mech', 'mec', 'mch', 'me', 'hvac', 'equipment', 'eqp',
+                                'eqpt', 'equip', 'ahu', 'fcu', 'chiller', 'pump', 'pumps', 'boiler', 'fan',
+                                'fans', 'vrf', 'vrv'],
+    'OST_MechanicalControlDevices': ['control', 'controls', 'ctrl', 'thermostat', 'sensor', 'bms', 'mech'],
+    'OST_DuctCurves': ['duct', 'ducts', 'dct', 'dcts', 'du', 'ductwork', 'hvac', 'air', 'supply', 'return',
+                       'exhaust', 'fresh', 'sa', 'ra', 'ea', 'oa'],
+    'OST_DuctFitting': ['duct', 'dct', 'ductwork', 'hvac', 'fitting', 'fittings', 'fit'],
+    'OST_DuctAccessory': ['duct', 'dct', 'ductwork', 'hvac', 'accessory', 'accessories', 'acc', 'damper',
+                          'dampers', 'dmp', 'vcd', 'fd'],
+    'OST_DuctTerminal': ['duct', 'dct', 'hvac', 'diffuser', 'diffusers', 'dif', 'diff', 'grille',
+                         'grilles', 'grl', 'terminal', 'terminals', 'term', 'air', 'register', 'louver',
+                         'louvre', 'vent'],
+    'OST_FlexDuctCurves': ['duct', 'dct', 'ductwork', 'hvac', 'flex', 'flexible'],
+    'OST_DuctInsulations': ['insulation', 'ins', 'insul', 'duct', 'dct', 'lagging'],
+    'OST_DuctLinings': ['lining', 'linings', 'duct', 'dct', 'liner'],
+    'OST_PlaceHolderDucts': ['duct', 'dct', 'placeholder'],
+    'OST_FabricationDuctwork': ['fabrication', 'fab', 'duct', 'dct', 'ductwork'],
+    # ---- MEP: plumbing / fire ----------------------------------------
+    'OST_PipeCurves': ['pipe', 'pipes', 'pp', 'pip', 'ppe', 'pipework', 'piping', 'plumbing', 'plumb',
+                       'plb', 'plm', 'pl', 'drainage', 'drain', 'drn', 'water', 'wtr', 'hw', 'dcw', 'dhw',
+                       'soil', 'waste', 'storm', 'rainwater', 'rwp', 'sanitary', 'san', 'gas', 'chw'],
+    'OST_PipeFitting': ['pipe', 'pp', 'piping', 'pipework', 'plumbing', 'plb', 'fitting', 'fittings',
+                        'fit', 'elbow', 'tee'],
+    'OST_PipeAccessory': ['pipe', 'pp', 'piping', 'pipework', 'plumbing', 'plb', 'accessory',
+                          'accessories', 'acc', 'valve', 'valves', 'vlv', 'vlvs', 'meter', 'strainer'],
+    'OST_FlexPipeCurves': ['pipe', 'pp', 'piping', 'plumbing', 'flex', 'flexible'],
+    'OST_PipeInsulations': ['insulation', 'ins', 'insul', 'pipe', 'pp', 'lagging'],
+    'OST_PlaceHolderPipes': ['pipe', 'pp', 'placeholder'],
+    'OST_FabricationPipework': ['fabrication', 'fab', 'pipe', 'pp', 'pipework'],
+    'OST_PlumbingFixtures': ['plumbing', 'plumb', 'plb', 'plm', 'pl', 'sanitary', 'san', 'sani', 'fixture',
+                             'fixtures', 'fxt', 'fx', 'wc', 'toilet', 'basin', 'sink', 'shower', 'urinal',
+                             'bath', 'sanitaryware', 'ware'],
+    'OST_PlumbingEquipment': ['plumbing', 'plumb', 'plb', 'equipment', 'eqp', 'heater', 'tank', 'pump'],
+    'OST_Sprinklers': ['sprinkler', 'sprinklers', 'spr', 'sprk', 'sprl', 'spk', 'fire', 'fp', 'ff', 'fs',
+                       'firefighting', 'fightingfire', 'suppression', 'fireprotection', 'ffs', 'fps'],
+    'OST_FireProtection': ['fire', 'fireprotection', 'fp', 'ff', 'fps', 'firefighting', 'hydrant',
+                           'extinguisher', 'hosereel'],
+    # ---- MEP: electrical / low current -------------------------------
+    'OST_LightingFixtures': ['lighting', 'light', 'lights', 'ltg', 'lgt', 'lgts', 'lt', 'lit', 'lum',
+                             'luminaire', 'luminaires', 'lamp', 'lamps', 'downlight'],
+    'OST_LightingDevices': ['lighting', 'light', 'ltg', 'lgt', 'switch', 'switches', 'swt', 'device',
+                            'devices', 'dimmer', 'sensor'],
+    'OST_ElectricalFixtures': ['electrical', 'elec', 'ele', 'el', 'elc', 'elect', 'power', 'pwr', 'socket',
+                               'sockets', 'outlet', 'outlets', 'receptacle', 'receptacles', 'fixture',
+                               'fixtures', 'small', 'smallpower'],
+    'OST_ElectricalEquipment': ['electrical', 'elec', 'ele', 'el', 'elc', 'elect', 'power', 'pwr', 'panel',
+                                'panels', 'pnl', 'db', 'dbs', 'mdb', 'smdb', 'switchboard', 'swb',
+                                'switchgear', 'transformer', 'tx', 'generator', 'ups', 'mcc', 'equipment',
+                                'eqp'],
+    'OST_CableTray': ['cable', 'cables', 'cbl', 'tray', 'trays', 'ct', 'cbt', 'cabletray', 'containment',
+                      'cont', 'ladder', 'trunking', 'trk'],
+    'OST_CableTrayFitting': ['cable', 'cbl', 'tray', 'ct', 'cbt', 'cabletray', 'containment', 'cont',
+                             'fitting', 'fittings', 'fit'],
+    'OST_CableTrayRun': ['cable', 'tray', 'ct', 'cabletray', 'containment'],
+    'OST_Conduit': ['conduit', 'conduits', 'cnd', 'cdt', 'cdts', 'cond', 'containment', 'cont'],
+    'OST_ConduitFitting': ['conduit', 'cnd', 'cdt', 'cond', 'containment', 'cont', 'fitting', 'fittings',
+                           'fit'],
+    'OST_ConduitRun': ['conduit', 'cnd', 'cdt', 'containment'],
+    'OST_FabricationContainment': ['fabrication', 'fab', 'containment', 'cont'],
+    'OST_FabricationHangers': ['fabrication', 'fab', 'hanger', 'hangers', 'support', 'supports'],
+    'OST_FireAlarmDevices': ['fire', 'alarm', 'alarms', 'fa', 'fas', 'fad', 'fda', 'detector', 'detectors',
+                             'smoke', 'firealarm', 'callpoint', 'mcp'],
+    'OST_CommunicationDevices': ['communication', 'communications', 'comm', 'comms', 'com', 'lc', 'elv',
+                                 'lowcurrent', 'ict', 'it'],
+    'OST_DataDevices': ['data', 'dat', 'it', 'ict', 'network', 'net', 'lan', 'elv', 'lc', 'lowcurrent'],
+    'OST_SecurityDevices': ['security', 'sec', 'cctv', 'acs', 'access', 'accesscontrol', 'elv', 'lc',
+                            'intruder', 'camera'],
+    'OST_NurseCallDevices': ['nurse', 'nursecall', 'nc', 'call', 'elv', 'lc'],
+    'OST_TelephoneDevices': ['telephone', 'tel', 'phone', 'telecom', 'tele', 'elv', 'lc'],
+    'OST_ElectricalAnalyticalLoadType': ['load'],
+    # ---- datums and links --------------------------------------------
+    'OST_Grids': ['grid', 'grids', 'grd', 'grds', 'gr', 'gd', 'axis', 'axes', 'datum', 'datums', 'dtm',
+                  'setout', 'setting'],
+    'OST_Levels': ['level', 'levels', 'lvl', 'lvls', 'lev', 'lv', 'lvs', 'datum', 'datums', 'dtm',
+                   'storey', 'story', 'floorlevel'],
+    'OST_CLines': ['reference', 'ref', 'refs', 'rp', 'refplane', 'plane', 'planes', 'datum', 'datums',
+                   'dtm'],
+    'OST_VolumeOfInterest': ['scope', 'scopebox', 'scopeboxes', 'sbx', 'box', 'datum', 'datums', 'dtm'],
+    'OST_RvtLinks': ['link', 'links', 'lnk', 'lnks', 'lk', 'rvt', 'linked', 'xref', 'consultant'],
+}
+
+# The short code a name pattern uses for a category ("BEC_DOR" style).
+SHORT_CODES = {
+    'OST_Walls': 'WAL', 'OST_Doors': 'DOR', 'OST_Windows': 'WIN', 'OST_Floors': 'FLR',
+    'OST_Ceilings': 'CLG', 'OST_Roofs': 'ROF', 'OST_Columns': 'COL', 'OST_StructuralColumns': 'COL',
+    'OST_StructuralFraming': 'BM', 'OST_StructuralFoundation': 'FDN', 'OST_Stairs': 'STR',
+    'OST_StairsRailing': 'RLG', 'OST_Railings': 'RLG', 'OST_Ramps': 'RMP', 'OST_CurtaSystem': 'CW',
+    'OST_CurtainWallPanels': 'CW', 'OST_CurtainWallMullions': 'MUL', 'OST_Furniture': 'FUR',
+    'OST_FurnitureSystems': 'FUR', 'OST_Casework': 'CWK', 'OST_GenericModel': 'GM', 'OST_Mass': 'MAS',
+    'OST_Toposolid': 'TOP', 'OST_Topography': 'TOP', 'OST_Site': 'SIT', 'OST_Parking': 'PRK',
+    'OST_Planting': 'PLT', 'OST_Entourage': 'ENT', 'OST_SpecialityEquipment': 'SPE',
+    'OST_PlumbingFixtures': 'PLB', 'OST_LightingFixtures': 'LTG', 'OST_LightingDevices': 'LTG',
+    'OST_ElectricalFixtures': 'ELE', 'OST_ElectricalEquipment': 'ELE', 'OST_MechanicalEquipment': 'MEC',
+    'OST_DuctCurves': 'DCT', 'OST_DuctFitting': 'DCT', 'OST_DuctAccessory': 'DCT', 'OST_DuctTerminal': 'DCT',
+    'OST_FlexDuctCurves': 'DCT', 'OST_PipeCurves': 'PIP', 'OST_PipeFitting': 'PIP', 'OST_PipeAccessory': 'PIP',
+    'OST_FlexPipeCurves': 'PIP', 'OST_Sprinklers': 'SPR', 'OST_CableTray': 'CT', 'OST_CableTrayFitting': 'CT',
+    'OST_Conduit': 'CND', 'OST_ConduitFitting': 'CND', 'OST_FireAlarmDevices': 'FA', 'OST_Grids': 'GRD',
+    'OST_Levels': 'LVL', 'OST_CLines': 'REF', 'OST_VolumeOfInterest': 'SCB', 'OST_RvtLinks': 'LNK',
+    'OST_Rooms': 'RM', 'OST_ShaftOpening': 'SHF', 'OST_Rebar': 'RFT', 'OST_StructuralTruss': 'TRS',
+    'OST_StructConnections': 'CON', 'OST_CommunicationDevices': 'COM', 'OST_DataDevices': 'DAT',
+    'OST_SecurityDevices': 'SEC', 'OST_Signage': 'SGN', 'OST_Hardscape': 'HSC', 'OST_Lines': 'LN',
 }
 
 # words in a workset name that say which discipline it belongs to
@@ -435,6 +715,7 @@ def _singular(word):
 def name_tokens(text):
     """'BES_STR_CLM' -> ['bes', 'str', 'clm']; 'FinishFloor' -> ['finish', 'floor']."""
     text = re.sub(r'([a-z])([A-Z])', r'\1 \2', text or '')
+    text = re.sub(r'([A-Z]+)([A-Z][a-z])', r'\1 \2', text)      # 'BECDoors' -> 'BEC Doors'
     text = re.sub(r'([A-Za-z])([0-9])', r'\1 \2', text)
     out = []
     for word in re.split(r'[^A-Za-z0-9&]+', text.lower()):
@@ -470,12 +751,15 @@ def _match(info, ws_tokens, ws_disc):
             if score < 3:
                 score, why = 3.0, '"{}" is in the name'.format(token)
         elif token in keys:
-            if score < 2:
+            # a known abbreviation is as clear as the full word ("BEC_DOR" = Doors);
+            # two letters are vaguer, so they win only without competition
+            value = 3.0 if len(token) >= 3 else 2.5
+            if score < value:
                 if len(token) <= 4:
                     why = '{} = {}'.format(token.upper(), info.name)
                 else:
                     why = '"{}" fits {}'.format(token, info.name)
-                score = 2.0
+                score = value
     if not score:
         return 0, None
     allowed = SHARED_DISCIPLINES.get(info.bic, (info.discipline,))
@@ -624,7 +908,9 @@ CONCEPTS = {
     'curtain': ['cw', 'curtain', 'glazing', 'glazed', 'glass', 'storefront', 'facade', 'fcd', 'mullion'],
     'masonry': ['blk', 'block', 'brick', 'masonry', 'cmu', 'aac', 'hollow'],
     'parapet': ['parapet', 'ppt'],
-    'core': ['core', 'shaft', 'lift', 'elevator', 'stair'],
+    'core': ['core', 'shaft'],
+    'lift': ['lift', 'lifts', 'elevator', 'elev', 'lft'],
+    'stair': ['stair', 'stairs', 'stairway', 'stairwell', 'staircase'],
     'soffit': ['soffit', 'sof'],
     'insulation': ['insulation', 'ins', 'insul', 'thermal'],
     'fire': ['fire', 'fr', 'firerated', 'rated'],
@@ -690,93 +976,244 @@ def _implied(info):
     return implied
 
 
-def _category_score(info, ws):
-    """How well a workset fits the category as a whole. Worksets with extra
-    meaning (retaining, finish...) are kept for the types that need them."""
-    score, why = _match(info, ws['tokens'], ws['disc'])
-    if not score:
-        return 0, None
-    implied = _implied(info)
-    extra = ws['concepts'] - implied
-    return score - 1.0 * len(extra), why
+# --------------------------------------------------------------------------
+# Naming patterns: suggest a new workset name the way this model names them
+# --------------------------------------------------------------------------
+DEFAULT_WS_NAMES = set(['workset1', 'shared levels and grids', 'imm_config'])
+_SEPARATORS = ['_', '-', ' ', '.']
 
 
-def _type_score(info, t, ws, cat_score):
-    shared = (t.concepts & ws['concepts'])
-    implied = _implied(info)
-    evidence = shared - implied
-    missing = ws['concepts'] - t.concepts - implied
-    score = max(cat_score, 0) + 3.0 * len(evidence) - 3.0 * len(missing)
-    if evidence:
-        score += 1.0
-    if not cat_score and not evidence:
-        return 0, None
-    if evidence:
-        why = 'type says {}'.format(', '.join(sorted(evidence)))
-    else:
-        why = None
-    return score, why
+def _segments(name):
+    return [s for s in re.split(r'[_\-\. ]+', name or '') if s]
 
 
-def auto_map_by_name(doc, categories, counts=None, types_by_cat=None, current=None):
-    """Suggest worksets from their names.
+def _case_of(text):
+    letters = [c for c in text if c.isalpha()]
+    if not letters:
+        return 'keep'
+    if all(c.isupper() for c in letters):
+        return 'upper'
+    if all(c.islower() for c in letters):
+        return 'lower'
+    return 'title'
 
-    Categories get the workset whose name fits the category best (DOR =
-    Doors, CLM = Columns...). Types get their own workset when their name or
-    function points somewhere more specific (an interior plaster wall type
-    -> INT_WAL_FINISH, a retaining wall type -> STR_RETAINING_WALLS).
-    Only real matches, and only what is used in the model when counts are
-    given. Returns {key: (ws_id, percent, reason)} where key is a category
-    key or a type key."""
-    worksets = _workset_profiles(doc)
-    current = current or {}
-    proposals = {}
-    # worksets whose name clearly spells out a category ("Finish Floor" ->
-    # Floors) are kept for that category's types; a Mass type called
-    # "FIN RIBBON" must not land on a floor finish workset.
-    named = {}
-    for key, info in categories.items():
-        for ws in worksets:
-            base, _why = _match(info, ws['tokens'], ws['disc'])
-            if base >= 3:
-                named.setdefault(ws['id'], set()).add(key)
-    for key, info in categories.items():
-        if counts is not None and not counts.get(key, 0):
+
+def _apply_case(text, case):
+    if case == 'upper':
+        return text.upper()
+    if case == 'lower':
+        return text.lower()
+    if case == 'title':
+        return ' '.join(w[:1].upper() + w[1:] for w in text.split(' '))
+    return text
+
+
+def _best_category(tokens, infos):
+    """The category a workset name is about, or None."""
+    best, best_score = None, 0.0
+    disc = _ws_discipline(tokens)
+    for info in infos:
+        s, why = _match(info, tokens, disc)
+        if s > best_score:
+            best, best_score = info, s
+    return best if best_score >= 2.5 else None
+
+
+def _majority(values, default):
+    counts = {}
+    for v in values:
+        counts[v] = counts.get(v, 0) + 1
+    if not counts:
+        return default
+    return max(counts.items(), key=lambda kv: kv[1])[0]
+
+
+def naming_pattern(names, categories):
+    """What the existing workset names have in common:
+    {'sep', 'prefix', 'disc_words': {discipline: word before the category},
+     'disc_trail': {discipline: word after it}, 'disc_plural': {discipline: bool},
+     'style': 'abbr'|'full', 'case', 'n'}
+    e.g. DUMMY_COLUMN_STR, DUMMY_SLAB_STR -> Structure: "DUMMY" ... "STR", singular."""
+    names = [n for n in names if n and n.strip().lower() not in DEFAULT_WS_NAMES]
+    infos = list(categories.values())
+    pattern = {'sep': ' ', 'prefix': '', 'disc_words': {}, 'disc_trail': {}, 'disc_plural': {},
+               'style': 'full', 'case': 'title', 'n': len(names)}
+    if not names:
+        return pattern
+
+    # separator
+    seps = []
+    for n in names:
+        for s in _SEPARATORS:
+            if s in n.strip():
+                seps.append(s)
+                break
+    pattern['sep'] = _majority(seps, ' ')
+
+    # what each name is about
+    parsed = []
+    for n in names:
+        segs = _segments(n)
+        info = _best_category(name_tokens(n), infos)
+        parsed.append((n, segs, info))
+
+    # project prefix: leading segments most names share, across disciplines
+    prefix = []
+    k = 1
+    while True:
+        heads = {}
+        for n, segs, info in parsed:
+            if len(segs) > k:
+                key = tuple(s.lower() for s in segs[:k])
+                heads.setdefault(key, []).append((segs[:k], info))
+        if not heads:
+            break
+        key, items = max(heads.items(), key=lambda kv: len(kv[1]))
+        discs = set(i.discipline for s, i in items if i is not None)
+        if len(items) >= max(2, (len(parsed) + 1) // 2) and (len(discs) > 1 or len(items) == len(parsed)):
+            prefix = items[0][0]
+            k += 1
+        else:
+            break
+    pattern['prefix'] = pattern['sep'].join(prefix)
+    np = len(prefix)
+
+    # discipline words ("STR", "ARC", "Dummy") and how categories are written
+    by_disc, trail_disc, plural_disc = {}, {}, {}
+    styles, cases = [], []
+    for n, segs, info in parsed:
+        if info is None:
             continue
-        scored = []
-        raw = {}
-        for ws in worksets:
-            base, why = _match(info, ws['tokens'], ws['disc'])
-            score, why2 = _category_score(info, ws)
-            raw[ws['id']] = base if base else 0
-            if score >= 2:
-                scored.append((score, ws['id'], why2 or why))
-        scored.sort(key=lambda item: -item[0])
-        cat_target = None
-        if scored and not (len(scored) > 1 and scored[1][0] == scored[0][0]):
-            score, ws_id, why = scored[0]
-            proposals[key] = (ws_id, int(min(99, score * 20)), why)
-            cat_target = ws_id
-        if current.get(key) is not None:
-            cat_target = current.get(key)
+        rest = segs[np:] if [s.lower() for s in segs[:np]] == [s.lower() for s in prefix] else segs
+        if not rest:
+            continue
+        keys = set(_singular(x) for x in ABBREVIATIONS.get(info.bic, []))
+        cat_words = set(name_tokens(info.name))
+        cat_at = None
+        for i, seg in enumerate(rest):
+            toks = name_tokens(seg)
+            if any(t in keys or (len(t) >= 4 and t in cat_words) for t in toks):
+                cat_at = i
+                break
+        if cat_at is None:
+            continue
+        seg = rest[cat_at]
+        toks = name_tokens(seg)
+        full = any(len(t) >= 4 and t in cat_words for t in toks)
+        styles.append('full' if full else 'abbr')
+        cases.append(_case_of(seg))
+        # the name's own discipline word wins over the category's
+        # ("DUMMY_WALL_STR" is a structural workset though Walls are architectural)
+        named = _ws_discipline(name_tokens(n))
+        disc = list(named)[0] if len(named) == 1 else info.discipline
+        by_disc.setdefault(disc, []).append(rest[0] if cat_at > 0 else None)
+        trail_disc.setdefault(disc, []).append(rest[-1] if cat_at < len(rest) - 1 else None)
+        # singular or plural, only where the category's own name tells
+        # ("Columns" written COLUMN); Furniture says nothing either way
+        raw = re.findall(r'[a-z]+', seg.lower())
+        cat_raw = re.findall(r'[a-z]+', info.name.lower())
+        if full and raw and cat_raw and cat_raw[-1].endswith('s') and not cat_raw[-1].endswith('ss'):
+            plural_disc.setdefault(disc, []).append(raw[-1].endswith('s'))
 
-        # types of this category
-        for t in (types_by_cat or {}).get(key, []):
-            best = []
-            for ws in worksets:
-                owners = named.get(ws['id'])
-                if owners and key not in owners:
-                    continue
-                score, why = _type_score(info, t, ws, raw.get(ws['id'], 0))
-                if score >= 2.5:
-                    best.append((score, ws['id'], why))
-            if not best:
-                continue
-            best.sort(key=lambda item: -item[0])
-            if len(best) > 1 and best[1][0] == best[0][0]:
-                continue
-            score, ws_id, why = best[0]
-            if not why or ws_id == cat_target:
-                continue
-            proposals[t.key] = (ws_id, int(min(99, score * 12)), why)
-    return proposals
+    def common_word(words):
+        real = [w for w in words if w]
+        if len(real) < 2:
+            return None
+        word = _majority([w.lower() for w in real], None)
+        hits = len([w for w in real if w.lower() == word])
+        share = hits / float(len(words))
+        # most of them, or a clear habit (3+ names) in a mixed set
+        ok = share >= 0.6 or (hits >= 3 and share >= 0.4)
+        return [w for w in real if w.lower() == word][0] if ok else None
+
+    for disc, words in by_disc.items():
+        word = common_word(words)
+        if word:
+            pattern['disc_words'][disc] = word
+    for disc, words in trail_disc.items():
+        word = common_word(words)
+        if word:
+            pattern['disc_trail'][disc] = word
+    for disc, flags in plural_disc.items():
+        if len(flags) >= 2:
+            pattern['disc_plural'][disc] = _majority(flags, True)
+    pattern['style'] = _majority(styles, 'full')
+    pattern['case'] = _majority(cases, 'title')
+    return pattern
+
+
+def category_code(info):
+    code = SHORT_CODES.get(info.bic)
+    if code:
+        return code
+    for word in ABBREVIATIONS.get(info.bic, []):
+        if 2 <= len(word) <= 4 and word not in name_tokens(info.name):
+            return word.upper()
+    return info.name
+
+
+def suggest_new_workset_name(doc, cat_infos, filter_name='', is_category_filter=True):
+    """(name, reason) for a new workset that would hold these categories,
+    following the model's naming pattern."""
+    names = [ws.Name for ws in user_worksets(doc)]
+    infos = dict((i.key, i) for i in cat_infos)
+    all_infos = mappable_categories(doc) if doc is not None else infos
+    p = naming_pattern(names, all_infos)
+    sep = p['sep']
+    reasons = []
+
+    discs = [i.discipline for i in cat_infos]
+    disc = _majority(discs, None) if len(set(discs)) == 1 else None
+    lead = p['disc_words'].get(disc) if disc else None
+    trail = p['disc_trail'].get(disc) if disc else None
+
+    # the part that says what it holds
+    if is_category_filter and len(cat_infos) == 1:
+        info = cat_infos[0]
+        if p['style'] == 'abbr':
+            core_part = category_code(info)
+            reasons.append(u'short code {} for {}'.format(core_part, info.name))
+        else:
+            words = info.name.split()
+            if lead or trail:
+                # "STR" already says structural: Structural Foundations -> Foundation(s)
+                all_disc = set(w for ws in DISCIPLINE_WORDS.values() for w in ws)
+                kept = [w for w in words if w.lower() not in all_disc]
+                words = kept or words
+            plural = p['disc_plural'].get(disc)
+            if plural is False and words[-1].lower().endswith('s'):
+                words[-1] = _singular(words[-1].lower()) if words[-1].isalpha() else words[-1]
+                reasons.append(u'singular names')
+            core_part = u' '.join(words)
+    else:
+        core_part = filter_name or (cat_infos[0].name if cat_infos else 'New workset')
+    core_part = _apply_case(core_part, p['case'])
+    if sep != ' ':
+        core_part = core_part.replace(' ', sep)
+
+    parts = []
+    if p['prefix']:
+        parts.append(p['prefix'])
+        reasons.append(u'the "{}{}" prefix'.format(p['prefix'], sep))
+    if lead:
+        parts.append(lead)
+    parts.append(core_part)
+    if trail:
+        parts.append(trail)
+    if lead or trail:
+        shape = sep.join([x for x in (lead, u'...', trail) if x])
+        reasons.append(u'"{}" like your other {} worksets'.format(shape, disc.lower()))
+    name = sep.join(parts)
+
+    taken = set(n.strip().lower() for n in names)
+    base, n = name, 2
+    while name.lower() in taken:
+        name = u'{}{}{}'.format(base, sep, n)
+        n += 1
+    if reasons:
+        reason = u'Follows your workset names: ' + u', '.join(reasons) + u'.'
+    elif p['n'] < 2:
+        reason = u'Too few worksets to see a naming pattern yet.'
+    else:
+        reason = u'No shared naming pattern found, so it uses the plain name.'
+    return name, reason

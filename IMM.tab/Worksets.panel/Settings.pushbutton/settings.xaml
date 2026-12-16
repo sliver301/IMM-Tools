@@ -1,140 +1,93 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="IMM Workset Manager Settings"
-        Width="520" SizeToContent="Height" ResizeMode="NoResize"
+        Title="IMM Workset Settings"
+        Width="460" SizeToContent="Height" ResizeMode="NoResize"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="False"
-        FontFamily="Segoe UI" FontSize="12"
+        FontFamily="Segoe UI" FontSize="12.5"
         Background="{DynamicResource Bg}" Foreground="{DynamicResource Fg}">
   <Window.Resources>
-    <SolidColorBrush x:Key="Bg" Color="#F6F7F9"/>
-    <SolidColorBrush x:Key="Card" Color="#FFFFFF"/>
-    <SolidColorBrush x:Key="Line" Color="#E3E6EA"/>
-    <SolidColorBrush x:Key="Fg" Color="#1F2328"/>
-    <SolidColorBrush x:Key="Fg2" Color="#59636E"/>
-    <SolidColorBrush x:Key="Accent" Color="#2F6FEB"/>
-    <SolidColorBrush x:Key="Hover" Color="#F0F2F5"/>
-    <Style x:Key="Btn" TargetType="Button">
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="Background" Value="{DynamicResource Card}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
-      <Setter Property="Padding" Value="16,6"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="1" CornerRadius="6" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="b" Property="Opacity" Value="0.85"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="BtnPrimary" TargetType="Button" BasedOn="{StaticResource Btn}">
-      <Setter Property="Foreground" Value="White"/>
-      <Setter Property="Background" Value="{DynamicResource Accent}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Accent}"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-    </Style>
-    <Style x:Key="CardBox" TargetType="Border">
-      <Setter Property="Background" Value="{DynamicResource Card}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="10"/>
-      <Setter Property="Padding" Value="16,12"/>
-      <Setter Property="Margin" Value="0,0,0,12"/>
-    </Style>
-    <Style x:Key="Head" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="13"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Margin" Value="0,0,0,8"/>
-    </Style>
-    <Style x:Key="Hint" TargetType="TextBlock">
-      <Setter Property="Foreground" Value="{DynamicResource Fg2}"/>
-      <Setter Property="FontSize" Value="11"/>
-      <Setter Property="TextWrapping" Value="Wrap"/>
-      <Setter Property="Margin" Value="22,0,0,6"/>
-    </Style>
-    <Style TargetType="RadioButton">
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="Margin" Value="0,3,0,2"/>
-    </Style>
-    <Style TargetType="CheckBox">
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="Margin" Value="0,3,0,2"/>
-    </Style>
-    <Style TargetType="TextBox">
-      <Setter Property="Background" Value="{DynamicResource Card}"/>
-      <Setter Property="Foreground" Value="{DynamicResource Fg}"/>
-      <Setter Property="BorderBrush" Value="{DynamicResource Line}"/>
-      <Setter Property="Padding" Value="4,2"/>
-      <Setter Property="Width" Value="48"/>
-      <Setter Property="HorizontalContentAlignment" Value="Center"/>
-    </Style>
+<!--@THEME@-->
   </Window.Resources>
 
-  <StackPanel Margin="20,18,20,16">
-    <TextBlock Text="Settings" FontSize="20" FontWeight="SemiBold"/>
-    <TextBlock Text="Personal settings, saved on this PC only." Foreground="{DynamicResource Fg2}" Margin="0,2,0,14"/>
+  <StackPanel Margin="24,20,24,24">
+    <StackPanel.Resources>
+      <!-- this window: one option per line, 8 between lines, sub-options indented 24 -->
+      <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+        <Setter Property="Margin" Value="0,0,0,8"/>
+      </Style>
+      <Style TargetType="RadioButton" BasedOn="{StaticResource {x:Type RadioButton}}">
+        <Setter Property="Margin" Value="0,0,0,8"/>
+      </Style>
+      <Style x:Key="Num" TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
+        <Setter Property="Width" Value="56"/>
+        <Setter Property="Height" Value="28"/>
+        <Setter Property="Margin" Value="8,0"/>
+        <Setter Property="TextAlignment" Value="Center"/>
+      </Style>
+    </StackPanel.Resources>
+    <DockPanel Margin="0,0,0,16">
+      <TextBlock Text="This PC only" DockPanel.Dock="Right" Style="{StaticResource Small}" VerticalAlignment="Center"/>
+      <TextBlock Text="Workset settings" Style="{StaticResource PageTitle}"/>
+    </DockPanel>
 
-    <Border Style="{StaticResource CardBox}">
+    <Border Style="{StaticResource CardBox}" Padding="16,12,16,4" Margin="0,0,0,12">
       <StackPanel>
-        <TextBlock Text="When I place or paste elements" Style="{StaticResource Head}"/>
-        <RadioButton x:Name="rbReassign" GroupName="mode" Content="Put each element on its mapped workset"/>
-        <TextBlock Style="{StaticResource Hint}" Text="Your active workset stays as it is. Each new element is moved to its workset in the same step, so one Undo removes it."/>
-        <RadioButton x:Name="rbFollow" GroupName="mode" Content="Same, and switch my active workset to follow"/>
-        <TextBlock Style="{StaticResource Hint}" Text="While you hold a placing tool each element is moved; when you stop, the active workset switches to the workset of what you just placed."/>
-        <CheckBox x:Name="chkFollowNotice" Content="Show a small notice each time the active workset follows" Margin="22,2,0,4"/>
-      </StackPanel>
-    </Border>
-
-    <Border Style="{StaticResource CardBox}">
-      <StackPanel>
-        <TextBlock Text="Suggestion to switch workset" Style="{StaticResource Head}"/>
-        <StackPanel Orientation="Horizontal">
-          <CheckBox x:Name="chkNudge" Content="Suggest switching after" VerticalAlignment="Center"/>
-          <TextBox x:Name="tbThreshold" Margin="8,0,8,0" VerticalAlignment="Center"/>
-          <TextBlock Text="placements in a row on the same workset" VerticalAlignment="Center"/>
+        <TextBlock Text="Placing elements" Style="{StaticResource Head}"/>
+        <CheckBox x:Name="chkLive" Content="Live watcher"
+                  ToolTip="New and pasted elements go to their filter's workset. Same as the Live Watcher button."/>
+        <RadioButton x:Name="rbReassign" GroupName="mode" Content="Keep my active workset"
+                     ToolTip="Each new element moves to its workset in the same step, so one Undo removes it."/>
+        <RadioButton x:Name="rbFollow" GroupName="mode" Content="Active workset follows what I place"
+                     ToolTip="When you stop placing, the active workset switches to the workset of what you placed."/>
+        <CheckBox x:Name="chkFollowNotice" Content="Notify me when it switches" Margin="24,0,0,8"/>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,8"
+                    ToolTip="Only while the active workset stays. A paste counts as one placement.">
+          <CheckBox x:Name="chkNudge" Content="Suggest switching after" Margin="0"/>
+          <TextBox x:Name="tbThreshold" Style="{StaticResource Num}"/>
+          <TextBlock Text="placements in a row" VerticalAlignment="Center"/>
         </StackPanel>
-        <TextBlock Style="{StaticResource Hint}" Text="Only in the first mode. A paste counts as one placement."/>
       </StackPanel>
     </Border>
 
-    <Border Style="{StaticResource CardBox}">
+    <Border Style="{StaticResource CardBox}" Padding="16,12,16,4" Margin="0,0,0,12">
       <StackPanel>
         <TextBlock Text="Notices" Style="{StaticResource Head}"/>
-        <CheckBox x:Name="chkUnmapped" Content="A category is used for the first time and has no workset"/>
-        <CheckBox x:Name="chkFamily" Content="A loaded family brings a category with no workset"/>
-        <CheckBox x:Name="chkOthers" Content="I work on a workset claimed by someone else"/>
-        <CheckBox x:Name="chkOwner" Content="Someone worked on my worksets (shown after sync)"/>
-        <CheckBox x:Name="chkMapping" Content="Mappings adopted from others, or conflicting with mine"/>
-        <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
-          <TextBlock Text="Notices fade after" VerticalAlignment="Center"/>
-          <TextBox x:Name="tbSeconds" Margin="8,0,8,0" VerticalAlignment="Center"/>
-          <TextBlock Text="seconds (they pause while the mouse is over them)" VerticalAlignment="Center" Foreground="{DynamicResource Fg2}"/>
+        <CheckBox x:Name="chkAudit" Content="Elements on the wrong workset"
+                  ToolTip="After opening the model and after each sync. Offers Transfer, Review or Approve all."/>
+        <CheckBox x:Name="chkUnmapped" Content="Category without a workset"
+                  ToolTip="You place an element of a category no workset filter covers."/>
+        <CheckBox x:Name="chkFamily" Content="Loaded family without a workset"
+                  ToolTip="A family you load brings a category no workset filter covers."/>
+        <CheckBox x:Name="chkOthers" Content="Working on a teammate's workset"/>
+        <CheckBox x:Name="chkOwner" Content="Teammates edited my worksets"
+                  ToolTip="Checked after each sync."/>
+        <CheckBox x:Name="chkMapping" Content="Mappings adopted from others" Visibility="Collapsed"/>
+        <StackPanel Orientation="Horizontal" Margin="0,0,0,8" ToolTip="A notice stays while the mouse is over it.">
+          <TextBlock Text="Show notices for" VerticalAlignment="Center"/>
+          <TextBox x:Name="tbSeconds" Style="{StaticResource Num}"/>
+          <TextBlock Text="seconds" VerticalAlignment="Center"/>
         </StackPanel>
       </StackPanel>
     </Border>
 
-    <Border Style="{StaticResource CardBox}">
+    <Border Style="{StaticResource CardBox}" Padding="16,12,16,4" Margin="0,0,0,16">
       <StackPanel>
-        <TextBlock Text="Claims" Style="{StaticResource Head}"/>
-        <CheckBox x:Name="chkCheckout" Content="&quot;Claim as mine&quot; also makes the workset editable (checked out)"/>
-        <TextBlock Style="{StaticResource Hint}" Text="Protects it natively in Revit. Never used for shared claims."/>
+        <TextBlock Text="Manager" Style="{StaticResource Head}"/>
+        <CheckBox x:Name="chkAutoFilters" Content="Add a filter for each new category"
+                  ToolTip="Added when the Manager opens. You can delete any of them."/>
+        <CheckBox x:Name="chkCheckout" Content="Check out worksets I claim"
+                  ToolTip="Claim as mine also makes the workset editable by you only, so Revit protects it. Never for shared claims."/>
+        <CheckBox x:Name="chkReviewAuto" Content="Review: show the highlighted element"
+                  ToolTip="Highlight one row on the Review page and wait 3 seconds: Revit shows it, like the Show button."/>
       </StackPanel>
     </Border>
 
-    <TextBlock x:Name="txtError" Foreground="#D1242F" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed"/>
+    <TextBlock x:Name="txtError" Foreground="{DynamicResource Danger}" TextWrapping="Wrap" Margin="0,0,0,12" Visibility="Collapsed"/>
     <DockPanel>
-      <Button x:Name="btnDefaults" Style="{StaticResource Btn}" Content="Defaults" DockPanel.Dock="Left"/>
+      <Button x:Name="btnDefaults" Style="{StaticResource Btn}" Content="Restore defaults" DockPanel.Dock="Left"/>
       <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-        <Button x:Name="btnSave" Style="{StaticResource BtnPrimary}" Content="Save" Margin="0,0,8,0" IsDefault="True"/>
-        <Button x:Name="btnCancel" Style="{StaticResource Btn}" Content="Cancel" IsCancel="True"/>
+        <Button x:Name="btnSave" Style="{StaticResource BtnPrimary}" Content="Save" MinWidth="80" Margin="0,0,8,0" IsDefault="True"/>
+        <Button x:Name="btnCancel" Style="{StaticResource Btn}" Content="Cancel" MinWidth="80" IsCancel="True"/>
       </StackPanel>
     </DockPanel>
   </StackPanel>
