@@ -1,4 +1,5 @@
 name: build-and-release
+# Publishing a release on the GitHub website with a new tag does the same.
 # Every push to main builds the installer and runs a smoke test against a fake
 # pyRevit folder. Pushing a tag like v0.1.0 also publishes that version.
 # A published version is final: further edits go into the next version
@@ -102,4 +103,13 @@ jobs:
           $notes = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "IMM Tools $v" }
           $notes += "`n`nInstall: run IMM-Setup-v$v.exe (close Revit first). Windows may warn about an unsigned file: More info > Run anyway."
           Set-Content notes.md $notes
-          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist\*).FullName --title "IMM Tools v$v" --notes-file notes.md
+          $files = (Get-ChildItem dist\*).FullName
+          # The release may exist already, when it was made on the GitHub website
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME $files
+            if ($LASTEXITCODE -ne 0) { throw "a published version is final: use a new version number" }
+            gh release edit $env:GITHUB_REF_NAME --title "IMM Tools v$v" --notes-file notes.md
+          } else {
+            gh release create $env:GITHUB_REF_NAME $files --title "IMM Tools v$v" --notes-file notes.md
+          }
