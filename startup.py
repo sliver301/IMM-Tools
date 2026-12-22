@@ -5,7 +5,9 @@
 2. Starts the live workset watcher (IMM Workset Manager). A failure here never
    blocks Revit; the reason is shown by the Live Watcher button.
 3. Starts the section box history recorder (Section Box > History). A failure
-   here never blocks Revit; the History window says when it is not running."""
+   here never blocks Revit; the History window says when it is not running.
+5. Update check (lib/imm_update.py): once a day, in the background, asks GitHub
+   for a newer IMM release. Silent when offline."""
 try:
     import clr
     clr.AddReference('AdWindows')
@@ -69,3 +71,10 @@ except Exception:
         _AD.CurrentDomain.SetData('IMM_CTXMENU_STATUS', traceback.format_exc())
     except Exception:
         pass
+
+try:
+    # 5. Update check. Background thread, 5 s timeout, silent on any failure.
+    import imm_update
+    imm_update.start(__revit__)
+except Exception:
+    pass

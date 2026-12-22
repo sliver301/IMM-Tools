@@ -142,14 +142,16 @@ class Notice(object):
     details = [Detail] adds the expand button. on_show(eid) and
     on_move(eid, done) act on one line; on_move calls done(moved) when the
     element has moved (or not). retitle(left) gives the title once some
-    lines moved."""
+    lines moved. move=(from, to) workset names: the title is drawn as
+    "from -> to", from in red and to in green."""
     EXPANDED_WIDTH = 600
     MAX_DETAILS = 500
 
     def __init__(self, title, body='', kind=KIND_INFO, buttons=None,
                  check_text=None, key=None, seconds=None,
-                 details=None, on_show=None, on_move=None, retitle=None):
+                 details=None, on_show=None, on_move=None, retitle=None, move=None):
         self.title = title
+        self.move = move
         self.body = body
         self.kind = kind
         self.buttons = buttons or []
@@ -226,7 +228,11 @@ class Notifier(object):
         state = {'win': win, 'notice': notice, 'closing': False, 'done': False}
         self.current = state
 
-        win.FindName('TitleText').Text = notice.title
+        title = win.FindName('TitleText')
+        if notice.move:
+            self._move_title(win, title, notice.move)
+        else:
+            title.Text = notice.title
         body = win.FindName('BodyText')
         if notice.body:
             body.Text = notice.body
@@ -372,6 +378,17 @@ class Notifier(object):
             more.Style = win.FindResource('Small')
             more.Margin = Thickness(0, 8, 0, 0)
             rows.Children.Add(more)
+
+    def _move_title(self, win, title, move):
+        """from -> to, in the workset font: where it was in red, where it
+        went in green."""
+        title.FontFamily = win.FindResource('Mono')
+        src, dst = move
+        for text, brush in ((src, 'Danger'), (u'  \u2192  ', 'Fg2'), (dst, 'Good')):
+            run = Run(text)
+            run.SetResourceReference(Run.ForegroundProperty, brush)
+            title.Inlines.Add(run)
+        title.ToolTip = u'Moved from {} to {}'.format(src, dst)
 
     def _detail_row(self, state, d):
         win = state['win']

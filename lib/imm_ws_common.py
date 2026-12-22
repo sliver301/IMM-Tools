@@ -46,6 +46,8 @@ DEFAULT_SETTINGS = {
     'review_autoview': False,     # Review window: go to a highlighted element after 3 s (Settings)
     'review_itemize': True,       # Review window: one row per element (off: one row per kind)
     'flt_used_only': True,        # Workset filters: list only the categories used in the model
+    # Review: the Move to workset tip, shown on its own the first 5 times
+    'review_tip': {'shown': 0, 'off': False},
     # the options of the New workset panel, as last used
     'new_ws': {'visible': True, 'active': False, 'claim': True, 'relinquish': False},
 }

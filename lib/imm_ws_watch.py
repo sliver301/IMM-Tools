@@ -297,7 +297,7 @@ class Watcher(object):
                 pass
         try:
             merged = wsf.merge_filters(records)
-            state.filters = wsf.compile_all(merged)
+            state.filters = wsf.compile_all(merged, doc=doc)
         except Exception:
             merged = []
             state.filters = []
@@ -497,8 +497,8 @@ class Watcher(object):
         if retyped:
             notice = self._retyped_notice(doc, state, retyped)
             self.ui_queue.append(notice)
-            log.append({'t': common.now_iso(), 'kind': 'moved', 'text': notice.body,
-                        'model': doc.Title})
+            log.append({'t': common.now_iso(), 'kind': 'moved',
+                        'text': u'{}. {}'.format(notice.title, notice.body), 'model': doc.Title})
 
         for cat, target, owner in blocked[:3]:
             text = u'"{}" is checked out by {}. The element stayed on your active workset.'.format(
@@ -731,20 +731,23 @@ class Watcher(object):
     def _retyped_notice(self, doc, state, retyped):
         """Elements given a type that belongs on another workset were moved."""
         import imm_ws_review
-        targets = set(t for e, f, t in retyped)
-        if len(retyped) == 1:
-            eid, src, dst = retyped[0]
-            el = doc.GetElement(common.make_eid(eid))
-            label = imm_ws_review._label(doc, el, {}) if el is not None else u'The element'
-            title = u'Moved to {}'.format(self.ws_name(state, dst))
-            body = u'{} has a new type, which belongs on {}. It was on {}.'.format(
-                label, self.ws_name(state, dst), self.ws_name(state, src))
+        pairs = set((f, t) for e, f, t in retyped)
+        move = None
+        if len(pairs) == 1:
+            src, dst = list(pairs)[0]
+            move = (self.ws_name(state, src), self.ws_name(state, dst))
+            title = u'{} \u2192 {}'.format(*move)
         else:
             title = u'{} moved'.format(_n(len(retyped), 'element'))
-            where = (self.ws_name(state, list(targets)[0]) if len(targets) == 1
-                     else u'{} worksets'.format(len(targets)))
-            body = u'Their new types belong on {}.'.format(where)
-        return Notice(title, body, KIND_INFO, key='retyped-{}'.format(time.time()))
+        if len(retyped) == 1:
+            el = doc.GetElement(common.make_eid(retyped[0][0]))
+            label = imm_ws_review._label(doc, el, {}) if el is not None else u'an element'
+            body = u'Type changed to {}.'.format(label)
+        elif move:
+            body = u'{} changed type.'.format(_n(len(retyped), 'element'))
+        else:
+            body = u'Their new types belong on other worksets.'
+        return Notice(title, body, KIND_INFO, key='retyped-{}'.format(time.time()), move=move)
 
     def _audit_details(self, doc, state, bad):
         """A notice line per wrong element, by workset then name."""
@@ -768,7 +771,7 @@ class Watcher(object):
         if doc is None or not pairs:
             return
         moved, failed = audit.move(doc, pairs, 'Transfer to filter worksets')
-        text = u'{} moved to their target workset.'.format(_n(moved, 'element'))
+        text = u'{} moved to their recommended workset.'.format(_n(moved, 'element'))
         if failed:
             text += u' {} could not move: in a group, checked out by someone else, or pinned.'.format(
                 _n(failed, 'element'))

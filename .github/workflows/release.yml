@@ -1,0 +1,105 @@
+name: build-and-release
+# Every push to main builds the installer and runs a smoke test against a fake
+# pyRevit folder. Pushing a tag like v0.1.0 also publishes that version.
+# A published version is final: further edits go into the next version
+# (see CHANGELOG.md).
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches VERSION
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          $v = (Get-Content VERSION -TotalCount 1).Trim()
+          if ("v$v" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match VERSION file ($v)" }
+
+      - name: Build payload
+        run: |
+          $v = (Get-Content VERSION -TotalCount 1).Trim()
+          New-Item -ItemType Directory stage | Out-Null
+          robocopy . stage\IMM.extension /E /XD .git .github installer .unslop-anything stage dist /NFL /NDL /NJH /NJS /NP | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+          $global:LASTEXITCODE = 0
+          Copy-Item installer\install.ps1 stage\
+          Compress-Archive -Path stage\* -DestinationPath installer\setup\payload.zip
+          # manual fallback zip (double-click Install IMM.cmd)
+          Copy-Item "installer\Install IMM.cmd" stage\
+          Set-Content stage\"READ ME FIRST.txt" "IMM Tools $v`r`n`r`n1. Extract this whole zip.`r`n2. Close Revit.`r`n3. Double-click Install IMM.cmd.`r`n4. Open Revit."
+          New-Item -ItemType Directory dist | Out-Null
+          Compress-Archive -Path stage\* -DestinationPath "dist\IMM-Tools-v$v-manual.zip"
+
+      - name: Build IMM-Setup.exe
+        run: |
+          $v = (Get-Content VERSION -TotalCount 1).Trim()
+          dotnet build installer\setup\Setup.csproj -c Release -o out /p:Version=$v
+          Copy-Item out\IMM-Setup.exe "dist\IMM-Setup-v$v.exe"
+
+      - name: Smoke test the installer (fake pyRevit)
+        run: |
+          $exe = (Resolve-Path dist\IMM-Setup-v*.exe).Path
+          $fake = Join-Path $env:RUNNER_TEMP 'fake-appdata'
+          $env:APPDATA = $fake
+          # 1. no pyRevit at all -> must refuse
+          New-Item -ItemType Directory $fake | Out-Null
+          & $exe -Silent
+          if ($LASTEXITCODE -eq 0) { throw "installer should fail when pyRevit is missing" }
+          # 2. pyRevit config with another extension path -> install, keep the other path
+          New-Item -ItemType Directory "$fake\pyRevit" | Out-Null
+          Set-Content "$fake\pyRevit\pyRevit_config.ini" "[core]`r`nuserextensions = [`"C:\\Other\\Ext`"]`r`n`r`n[other]`r`nx = 1"
+          & $exe -Silent
+          if ($LASTEXITCODE -ne 0) { throw "install failed ($LASTEXITCODE)" }
+          $target = "$fake\pyRevit\IMM\IMM.extension"
+          foreach ($f in 'IMM.tab','lib','startup.py','VERSION') { if (-not (Test-Path "$target\$f")) { throw "missing $f after install" } }
+          $ini = Get-Content "$fake\pyRevit\pyRevit_config.ini" -Raw
+          if ($ini -notmatch [regex]::Escape('C:\\Other\\Ext')) { throw "other extension path was lost: $ini" }
+          if ($ini -notmatch [regex]::Escape('pyRevit\\IMM')) { throw "IMM path not registered: $ini" }
+          $paths = { $l = (Get-Content "$fake\pyRevit\pyRevit_config.ini") -match '^userextensions'; ,@(($l -split '=', 2)[1] | ConvertFrom-Json) }
+          $got = (& $paths) -join '|'
+          if ($got -ne "C:\Other\Ext|$fake\pyRevit\IMM") { throw "wrong extension paths: $got  in: $ini" }
+          if ($ini -notmatch '\[other\]') { throw "other ini section lost" }
+          # 3. re-install keeps user data and does not duplicate the path
+          New-Item -ItemType Directory "$target\data" -Force | Out-Null
+          Set-Content "$target\data\keep.json" "{}"
+          & $exe -Silent
+          if ($LASTEXITCODE -ne 0) { throw "re-install failed" }
+          if (-not (Test-Path "$target\data\keep.json")) { throw "user data was not kept" }
+          $ini = Get-Content "$fake\pyRevit\pyRevit_config.ini" -Raw
+          if (([regex]::Matches($ini, [regex]::Escape('pyRevit\\IMM'))).Count -ne 1) { throw "path registered twice: $ini" }
+          if (-not (Get-ChildItem "$fake\pyRevit\IMM\_backup" -Directory)) { throw "no backup made" }
+          # 4. config that has no userextensions entry yet
+          Set-Content "$fake\pyRevit\pyRevit_config.ini" "[core]`r`nx = 1"
+          & $exe -Silent
+          if ($LASTEXITCODE -ne 0) { throw "install without userextensions failed" }
+          $got = (& $paths) -join '|'
+          if ($got -ne "$fake\pyRevit\IMM") { throw "wrong extension paths: $got" }
+          Write-Host "Smoke test passed"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer
+          path: dist/*
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Get-Content VERSION -TotalCount 1).Trim()
+          $cl = Get-Content CHANGELOG.md -Raw
+          $m = [regex]::Match($cl, "(?ms)^## \[$([regex]::Escape($v))\][^\r\n]*\r?\n(.*?)(?=^## |\z)")
+          $notes = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "IMM Tools $v" }
+          $notes += "`n`nInstall: run IMM-Setup-v$v.exe (close Revit first). Windows may warn about an unsigned file: More info > Run anyway."
+          Set-Content notes.md $notes
+          gh release create $env:GITHUB_REF_NAME (Get-ChildItem dist\*).FullName --title "IMM Tools v$v" --notes-file notes.md

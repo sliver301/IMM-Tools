@@ -165,7 +165,7 @@ def scan_model(doc, records=None, filters=None):
     records = records if records is not None else store.read_all(doc)
     if filters is None:
         filters = wsf.merge_filters(records)
-    return scan(doc, wsf.compile_all(filters), merge_approvals(records))
+    return scan(doc, wsf.compile_all(filters, doc=doc), merge_approvals(records))
 
 
 # --------------------------------------------------------------------------

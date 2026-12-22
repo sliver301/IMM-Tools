@@ -105,6 +105,16 @@ Keep elements on the right workset while you model. Work in progress.
 
 ## Install
 
+**With the installer (recommended):**
+
+1. Install [pyRevit](https://github.com/pyrevitlabs/pyRevit/releases) if you don't have it, and close Revit.
+2. Download `IMM-Setup-v….exe` from the [latest release](https://github.com/sliver301/IMM-Tools/releases/latest) and run it.
+   The file is not signed, so Windows may ask you to confirm (**More info > Run anyway**).
+3. Open Revit.
+
+The installer checks that pyRevit is there, puts IMM in `%APPDATA%\pyRevit\IMM` and adds that folder to pyRevit's
+extension paths. If you can't run the `.exe`, the release also has a zip with a script that does the same.
+
 **With the pyRevit CLI** (needs internet access to GitHub):
 
 ```
@@ -128,7 +138,9 @@ The **IMM** tab appears on the ribbon.
 
 ## Update and uninstall
 
-- **Update:** replace the `IMM.extension` folder with the new version, then fully close and reopen Revit. A plain pyRevit reload can keep old
+- **Update:** IMM looks for a new release once a day and offers to install it. You can also run a newer installer yourself;
+  your settings are kept and the old version is backed up.
+- **Update a manual install:** replace the `IMM.extension` folder with the new version, then fully close and reopen Revit. A plain pyRevit reload can keep old
   button names after tools are renamed.
 - **Uninstall:** delete the `IMM.extension` folder and restart Revit.
 

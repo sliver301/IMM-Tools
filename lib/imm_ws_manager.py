@@ -26,7 +26,7 @@ from System.Windows.Media import BrushConverter, VisualTreeHelper
 from System.Windows.Controls.Primitives import Popup, ScrollBar
 
 from Autodesk.Revit.DB import FilteredElementCollector, ElementWorksetFilter, WorksetId
-from Autodesk.Revit.DB import WorksharingUtils
+from Autodesk.Revit.DB import WorksharingUtils, FilteredWorksetCollector, WorksetKind
 
 from pyrevit import forms
 
@@ -316,6 +316,10 @@ class ManagerWindow(FiltersPage, ReviewPage, ByCatPage, forms.WPFWindow):
             self.on_refresh(None, None)
             return
         if args.Key != Key.Escape:
+            return
+        if self.rvTip.Visibility == VISIBLE and self._page() == 4:
+            args.Handled = True
+            self._rv_tip_hide()
             return
         if self.rvNewWs.Visibility == VISIBLE:
             args.Handled = True
@@ -822,7 +826,7 @@ class ManagerWindow(FiltersPage, ReviewPage, ByCatPage, forms.WPFWindow):
             return self._audit
         try:
             self._audit = self._cached('audit', lambda: audit.scan(
-                self.doc, wsf.compile_all(self.filters), audit.merge_approvals(self.records)), key)
+                self.doc, wsf.compile_all(self.filters, doc=self.doc), audit.merge_approvals(self.records)), key)
         except Exception:
             self._audit = None
         self._audit_sig = key
@@ -1424,13 +1428,22 @@ class ManagerWindow(FiltersPage, ReviewPage, ByCatPage, forms.WPFWindow):
         self.status('Log cleared.')
 
     def on_scan(self, sender, args):
+        """Who else last saved elements on my worksets. Revit keeps only the
+        name of the last person to sync a change, with no date, and a copied
+        or detached model keeps the names from the model it came from; so the
+        rows say so, and only someone who has something borrowed right now is
+        known to be in the model."""
         def work():
             mine = store.my_worksets(self.claims, self.me)
             if not mine:
                 raise Exception('You have not claimed any worksets yet. Claim them on the '
                                 'Worksets page first.')
             found = {}
+            here = set()          # people with something checked out now
             looked = 0
+            for ws in FilteredWorksetCollector(self.doc).OfKind(WorksetKind.UserWorkset):
+                if ws.Owner:
+                    here.add(ws.Owner)
             for wid in mine:
                 flt = ElementWorksetFilter(WorksetId(int(wid)), False)
                 collector = FilteredElementCollector(self.doc).WherePasses(flt) \
@@ -1443,6 +1456,8 @@ class ManagerWindow(FiltersPage, ReviewPage, ByCatPage, forms.WPFWindow):
                         info = WorksharingUtils.GetWorksharingTooltipInfo(self.doc, el.Id)
                     except Exception:
                         continue
+                    if info.Owner:
+                        here.add(info.Owner)
                     who = info.LastChangedBy
                     if who and who != self.me:
                         found[(who, wid)] = found.get((who, wid), 0) + 1
@@ -1450,14 +1465,22 @@ class ManagerWindow(FiltersPage, ReviewPage, ByCatPage, forms.WPFWindow):
             for (who, wid), n in found.items():
                 row = Row()
                 row.t = '9999'
-                row.when = 'Just checked'
+                row.when = 'No date'
                 row.who = who
-                row.what = u'last changed {} on "{}"'.format(n_elements(n), self.ws_name(wid))
+                row.what = u'last saved {} on "{}"'.format(n_elements(n), self.ws_name(wid))
+                if who in here:
+                    row.what += u' · has items checked out now'
                 row.model = self.doc.Title
                 extra.append(row)
             self.fill_activity(extra)
-            self.status('Checked {} on your worksets. {} were last changed by '
-                        'someone else.'.format(n_elements(looked), sum(found.values())))
+            if found:
+                self.status('Checked {} on your worksets. {} were last saved by someone else. '
+                            'Revit keeps the name, not the date; a copied or detached model '
+                            'keeps the names from before.'.format(
+                                n_elements(looked), sum(found.values())))
+            else:
+                self.status('Checked {} on your worksets. Nobody else last saved any of '
+                            'them.'.format(n_elements(looked)))
         self._safe(work)
 
     # ------------------------------------------------------------------

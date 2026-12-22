@@ -983,12 +983,14 @@ class FiltersPage(object):
 
     def _flt_value_list(self, rule):
         f = self.flt_sel
-        key = (tuple(sorted(f['cats'])), rule['p'], rule['k'])
+        by_name = rule.get('pn') if rule.get('pa') else None
+        key = (tuple(sorted(f['cats'])), rule['p'], rule['k'], by_name)
         values = self._flt_values.get(key)
         if values is None:
             self._busy(True)
             try:
-                values = wsf.existing_values(self.doc, f['cats'], rule['p'], rule['k'])
+                values = wsf.existing_values(self.doc, f['cats'], rule['p'], rule['k'],
+                                             name=by_name)
             except Exception:
                 values = []
             finally:
@@ -1151,6 +1153,11 @@ class FiltersPage(object):
         # parameter
         names = [NONE_PARAM] + [p.name for p in params]
         ids = [None] + [p.id for p in params]
+        if rule.get('pa') and rule.get('p') not in ids:
+            # matched by name: the family it was first read from may be gone
+            for p in params:
+                if p.by_name and p.name == rule.get('pn'):
+                    rule['p'] = p.id
         missing = rule.get('p') is not None and rule['p'] not in ids
         if missing:
             names.insert(1, u'{} (not on every category)'.format(rule.get('pn') or 'parameter'))
@@ -1310,6 +1317,10 @@ class FiltersPage(object):
         rule['pn'] = info.name if info else ''
         rule['k'] = info.kind if info else wsf.K_TEXT
         rule['u'] = info.spec if info else None
+        if info is not None and info.by_name:
+            rule['pa'] = 1        # a family parameter: match it in every family
+        else:
+            rule.pop('pa', None)
         ops = wsf.OPS_FOR_KIND.get(rule['k'])
         if rule.get('o') not in ops:
             rule['o'] = ops[0]
@@ -1721,7 +1732,7 @@ class FiltersPage(object):
 
     def _flt_counts(self, f):
         from Autodesk.Revit.DB import FilteredElementCollector
-        flt = wsf.element_filter(f)
+        flt = wsf.element_filter(f, self.doc)
         if flt is None:
             return 0, 0, 0
         above = []
@@ -1729,7 +1740,7 @@ class FiltersPage(object):
             if g is f:
                 break
             above.append(g)
-        compiled = wsf.compile_all(above)
+        compiled = wsf.compile_all(above, doc=self.doc)
         matched = earlier = elsewhere = 0
         for el in FilteredElementCollector(self.doc).WhereElementIsNotElementType().WherePasses(flt):
             try:
@@ -1750,7 +1761,7 @@ class FiltersPage(object):
     # ------------------------------------------------------------------
     def on_flt_apply_all(self, sender, args, only=None):
         def work():
-            compiled = wsf.compile_all(self.filters)
+            compiled = wsf.compile_all(self.filters, doc=self.doc)
             if not compiled:
                 self.bar('No filter has categories and a target workset yet.', kind='info')
                 return
@@ -1882,10 +1893,12 @@ class FiltersPage(object):
             rules = wsf._clean_set(item.get('rules'))
             for r in wsf.walk_rules(rules):
                 if r.get('p') is not None and r['p'] > 0:
-                    r['p'] = params.get((r.get('pn') or '').lower())
+                    # a family parameter rule finds its parameters by name
+                    r['p'] = params.get((r.get('pn') or '').lower()) or (r['p'] if r.get('pa') else None)
                 if r.get('k') == wsf.K_ID and r.get('o') not in wsf.NO_VALUE_OPS and r.get('p') is not None:
-                    found = [v for t, v in wsf.existing_values(self.doc, cats, r['p'], wsf.K_ID)
-                             if t == r.get('t')]
+                    found = [v for t, v in wsf.existing_values(
+                        self.doc, cats, r['p'], wsf.K_ID, name=r.get('pn') if r.get('pa') else None)
+                        if t == r.get('t')]
                     r['v'] = found[0] if found else None
             ws = core.workset_by_name(self.doc, (item.get('workset') or '').strip())
             target = None

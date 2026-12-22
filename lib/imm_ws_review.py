@@ -14,13 +14,20 @@ import clr
 clr.AddReference('PresentationFramework')
 clr.AddReference('PresentationCore')
 clr.AddReference('WindowsBase')
-from System import Action, TimeSpan
+from System import Action, Double, TimeSpan
+from System.Globalization import CultureInfo
 from System.ComponentModel import (GroupDescription, INotifyPropertyChanged,
                                     PropertyChangedEventArgs)
-from System.Windows import RoutedEventHandler, Visibility
-from System.Windows.Controls import Button, DataGridLength
+from System.Windows import (Duration, FlowDirection, FontStretches, FontStyles, FontWeights,
+                            Point, PresentationSource, Rect, RoutedEventHandler, SystemParameters,
+                            UIElement, Visibility, WindowState)
+from System.Windows.Controls import Button, Canvas, ComboBoxItem, DataGridLength
 from System.Windows.Data import CollectionViewSource
-from System.Windows.Threading import DispatcherTimer
+from System.Windows.Interop import WindowInteropHelper
+from System.Windows.Media import (Brushes, FontFamily, FormattedText, TranslateTransform, Typeface,
+                                  VisualTreeHelper)
+from System.Windows.Media.Animation import DoubleAnimation, EasingMode, QuadraticEase
+from System.Windows.Threading import DispatcherPriority, DispatcherTimer
 
 import imm_ws_audit as audit
 import imm_ws_common as common
@@ -34,6 +41,47 @@ VISIBLE = Visibility.Visible
 HIDDEN = Visibility.Collapsed
 
 NEW_WS_LABEL = u'+ New workset...'
+REC_LABEL = u'Recommended'        # first in the Move to workset list, the default
+UI_FONT = FontFamily('Segoe UI')
+
+# the tip that points at the list: shown on its own the first few times the
+# page opens, then only from the ? button
+TIP_AUTO_TIMES = 5
+# one play of the small list in the tip: (step, ms until the next step).
+# It plays TIP_PLAYS times, then the card fades away.
+TIP_SCRIPT = (('reset', 1600), ('open', 1200), ('row1', 1100), ('row2', 1200), ('pick', 2200))
+TIP_PLAYS = 3
+TIP_ROW = 26.0                    # a row of the small list (rvTipDrop)
+TIP_STILL_SECONDS = 20            # with Windows animations off: a still card this long
+
+PICK_FIRST = u'Select element(s) in the schedule first.'
+
+# the table's text columns fit their longest value, up to a cap: (row
+# attribute, cap in px, workset font). Columns it cannot fit share the cut,
+# widest first; the window grows once to make room, never past the screen.
+FIT_COLS = {
+    u'Element': ('label', 440, False),
+    u'Category': ('category', 260, False),
+    u'Level': ('level', 220, False),
+    u'Filter': ('filter', 300, False),
+    u'Workset': ('ws_name', 300, True),
+    u'Recommended workset': ('target', 300, True),
+}
+FIT_MIN = 70.0
+FIT_PAD = 30.0          # the cell's 12 px each side, and a little air
+
+
+def _trim_limit(widths, room):
+    """The widest a column may be so that all of them fit in room, cutting
+    the widest ones first (short columns keep their width)."""
+    widths = sorted(widths)
+    used = 0.0
+    for i, w in enumerate(widths):
+        rest = len(widths) - i
+        if used + w * rest >= room:
+            return max(FIT_MIN, (room - used) / rest)
+        used += w
+    return widths[-1] if widths else FIT_MIN
 
 # the first line of the workset list: what needs a look, on every workset
 ALL_WS = -100
@@ -298,16 +346,16 @@ class ReviewPage(object):
         self.rvWs.SelectionChanged += self._rv_on_ws_changed
         self.rvGroup.SelectionChanged += self._rv_on_group_changed
         self.rvItemize.Click += self._rv_on_itemize_changed
-        self.rvMoveCorrect.Click += self._rv_on_move_correct
         self.rvApprove.Click += self._rv_on_approve
         self.rvUnapprove.Click += self._rv_on_unapprove
         self.rvSelect.Click += self._rv_on_select
-        self.rvMoveTo.Click += self._rv_on_move_to
-        self.rv_move_pick = None      # select this workset in Move to on the next fill
+        self.rvMoveTo.Click += self._rv_on_move
+        self.rv_move_pick = None      # select this workset in the list on the next fill
         self.rvMoveToWs.SelectionChanged += self._rv_on_move_ws_changed
         self.rvNewWsOk.Click += lambda s, e: self._rv_new_ws_create()
         self.rvNewWsCancel.Click += lambda s, e: self._rv_new_ws_hide()
         self.rvNewWsName.KeyDown += self._rv_on_new_ws_key
+        self._rv_tip_init()
         self.rvGrid.SelectionChanged += self._rv_on_selection
         self.rvGrid.AddHandler(Button.ClickEvent, RoutedEventHandler(self._rv_on_grid_button))
         self.navRev.Checked += lambda s, e: self.show_page(4)
@@ -322,12 +370,16 @@ class ReviewPage(object):
         menu.Opened += self._rv_on_menu_opened
 
         # WPF leaves star-width columns at their minimum when rows are
-        # grouped, so the page shares the free width out itself
+        # grouped, so the page shares the free width out itself: each text
+        # column gets its content's width (see FIT_COLS), the rest goes by
+        # the columns' star weights
         heads = dict((c.Header, c) for c in self.rvGrid.Columns)
         self.rv_col_id = heads['Id']
         self.rv_col_count = heads['Count']
         self.rv_col_ws = heads['Workset']
         self.rv_star_cols = [(c, c.Width.Value) for c in self.rvGrid.Columns if c.Width.IsStar]
+        self.rv_fits = {}
+        self.rv_widened = False       # the window grows for the columns once, at most
         self.rvGrid.SizeChanged += lambda s, e: self._rv_fit_columns()
         self._rv_buttons()
 
@@ -349,13 +401,14 @@ class ReviewPage(object):
             self._rv_request(ws)
         else:
             self._rv_fit_columns()
+        self._rv_tip_on_page()
 
     def _rv_request(self, ws_id=None):
         self.rvLoading.Text = u'Reading the model...'
         self.rvLoading.Visibility = VISIBLE
         self._safe(self._rv_load, ws_id)
 
-    def _rv_fit_columns(self):
+    def _rv_fit_columns(self, widen=False):
         width = self.rvGrid.ActualWidth
         if not width or not self.rv_star_cols:
             return
@@ -363,9 +416,80 @@ class ReviewPage(object):
                     if c.Visibility == VISIBLE and all(c is not sc for sc, w in self.rv_star_cols))
         free = max(0.0, width - fixed - 24)      # 24: vertical scrollbar and border
         shown = [(c, w) for c, w in self.rv_star_cols if c.Visibility == VISIBLE]
+        fits = dict((c, self.rv_fits.get(c, FIT_MIN)) for c, w in shown)
+        need = sum(fits.values())
+        if need > free and widen and self._rv_widen(need - free):
+            return      # the grid's new size runs this again
+        if need > free:
+            # still too narrow: trim the widest columns first, so Show stays in view
+            limit = _trim_limit(fits.values(), free)
+            for c, w in shown:
+                c.Width = DataGridLength(min(fits[c], limit))
+            return
         total = sum(w for c, w in shown) or 1.0
-        for col, weight in shown:
-            col.Width = DataGridLength(max(70.0, free * weight / total))
+        for c, w in shown:
+            c.Width = DataGridLength(fits[c] + (free - need) * w / total)
+
+    def _rv_measure(self, rows):
+        """Each text column's width for its longest value, header included."""
+        try:
+            dip = VisualTreeHelper.GetDpi(self.rvGrid).PixelsPerDip
+        except Exception:
+            dip = 1.0
+        size = self.rvGrid.FontSize
+        ui = self.rvGrid.FontFamily
+        mono = self.FindResource('Mono')
+
+        def text_width(text, family, weight):
+            face = Typeface(family, FontStyles.Normal, weight, FontStretches.Normal)
+            ft = FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+                               face, size, Brushes.Black, dip)
+            return ft.WidthIncludingTrailingWhitespace
+
+        fits = {}
+        for col, weight in self.rv_star_cols:
+            spec = FIT_COLS.get(col.Header)
+            if spec is None:
+                continue
+            attr, cap, in_mono = spec
+            values = set(unicode(getattr(r, attr, u'') or u'') for r in rows)
+            # by characters first: measuring thousands of values is slow
+            longest = sorted(values, key=len, reverse=True)[:40]
+            family = mono if in_mono else ui
+            widest = max([text_width(v, family, FontWeights.Normal) for v in longest] +
+                         [text_width(col.Header, ui, FontWeights.SemiBold)])
+            fits[col] = min(float(cap), max(FIT_MIN, widest + FIT_PAD))
+        self.rv_fits = fits
+
+    def _rv_work_area(self):
+        """The work area (screen minus taskbar) of the screen the window is on."""
+        try:
+            clr.AddReference('System.Windows.Forms')
+            from System.Windows.Forms import Screen
+            area = Screen.FromHandle(WindowInteropHelper(self).Handle).WorkingArea
+            to_dip = PresentationSource.FromVisual(self).CompositionTarget.TransformFromDevice
+            return Rect(to_dip.Transform(Point(area.Left, area.Top)),
+                        to_dip.Transform(Point(area.Right, area.Bottom)))
+        except Exception:
+            return SystemParameters.WorkArea
+
+    def _rv_widen(self, extra):
+        """Make the window wider by extra, once, as far as its screen allows;
+        moved left if its right edge would leave the screen. True if it grew."""
+        if self.rv_widened or self.WindowState != WindowState.Normal:
+            return False
+        self.rv_widened = True
+        area = self._rv_work_area()
+        now = self.ActualWidth
+        width = min(now + extra + 8, area.Width)
+        if width < now + 1:
+            return False
+        left = self.Left
+        on_screen = not Double.IsNaN(left) and area.Left - 1 <= left < area.Right
+        if on_screen and left + width > area.Right:
+            self.Left = max(area.Left, area.Right - width)
+        self.Width = width
+        return True
 
     # ------------------------------------------------------------------
     # reading the model (API context)
@@ -374,7 +498,7 @@ class ReviewPage(object):
         doc = self.doc
         self.rvLoading.Visibility = HIDDEN
         records = store.read_all(doc)
-        compiled = wsf.compile_all(wsf.merge_filters(records))
+        compiled = wsf.compile_all(wsf.merge_filters(records), doc=doc)
         # kept in the watcher until the model changes (a save or an approval
         # is a model change), so switching worksets does not scan again
         found = self._cached('rv_audit', lambda: audit.scan(doc, compiled, audit.merge_approvals(records)))
@@ -407,12 +531,9 @@ class ReviewPage(object):
             self.rvWs.ItemsSource = items
             self.rvWs.SelectedIndex = self.rv_ws_ids.index(self.rv_ws) if self.rv_ws in self.rv_ws_ids else -1
             self.rv_move_ids = [w for w in self.rv_ws_ids if w != self.rv_ws and w != ALL_WS]
-            keep = self.rv_move_pick or self.rvMoveToWs.SelectedItem
+            pick = self.rv_move_pick
             self.rv_move_pick = None
-            move_names = [names[w] for w in self.rv_move_ids]
-            self.rvMoveToWs.ItemsSource = move_names + [NEW_WS_LABEL]
-            self.rvMoveToWs.SelectedIndex = move_names.index(keep) if keep in move_names else 0
-            self.rv_move_last = self.rvMoveToWs.SelectedIndex
+            self._rv_fill_move_list([names[w] for w in self.rv_move_ids], pick)
         finally:
             self.rv_filling = False
 
@@ -595,8 +716,9 @@ class ReviewPage(object):
         except Exception:
             pass
         self.rvGrid.ItemsSource = view
+        self._rv_measure(rows)
         # columns shown or hidden above change the width the others share
-        self.Dispatcher.BeginInvoke(Action(self._rv_fit_columns))
+        self.Dispatcher.BeginInvoke(Action(lambda: self._rv_fit_columns(widen=True)))
 
     # ------------------------------------------------------------------
     # events
@@ -646,12 +768,36 @@ class ReviewPage(object):
         return [r for r in self.rvGrid.SelectedItems if isinstance(r, Row)]
 
     def _rv_buttons(self):
+        """Each button on or off for the selected rows. Its tooltip says what
+        it does, or, while off, why (it shows on a disabled button too)."""
         rows = self._rv_selected()
-        self.rvMoveCorrect.IsEnabled = any(r.status == audit.BAD and r.movable for r in rows)
-        self.rvApprove.IsEnabled = any(r.status == audit.BAD for r in rows)
-        self.rvUnapprove.IsEnabled = any(r.status == audit.OK for r in rows)
-        self.rvSelect.IsEnabled = bool(rows)
-        self.rvMoveTo.IsEnabled = bool(rows) and bool(self.rv_move_ids)
+        ws = self._rv_move_ws()
+        naming = self.rvNewWs.Visibility == VISIBLE
+        bad = any(r.status == audit.BAD for r in rows)
+
+        def put(button, on, tip, why_off):
+            button.IsEnabled = on
+            button.ToolTip = tip if on else (why_off if rows else PICK_FIRST)
+
+        if naming:
+            self.rvMoveTo.IsEnabled = False
+            self.rvMoveTo.ToolTip = u'Name the new workset first.'
+        elif ws is None:
+            put(self.rvMoveTo, any(r.status == audit.BAD and r.movable for r in rows),
+                u'Move the selected red elements to their recommended workset.',
+                u'None of the selected elements can move: they are on the right workset, '
+                u'approved, or checked out by someone else.')
+        else:
+            put(self.rvMoveTo, bool(rows),
+                u'Move the selected elements to {} and approve them there.'.format(self.ws_name(ws)), u'')
+        put(self.rvApprove, bad,
+            u'Approve the current workset and stop flagging these elements.',
+            u'None of the selected elements are on a wrong workset.')
+        put(self.rvUnapprove, any(r.status == audit.OK for r in rows),
+            u'Revoke the approval and flag these elements again.',
+            u'None of the selected elements are approved.')
+        put(self.rvSelect, bool(rows),
+            u"Select these elements in Revit to use Revit's own tools on them.", u'')
 
     def _rv_on_selection(self, sender, args):
         self._rv_buttons()
@@ -722,19 +868,66 @@ class ReviewPage(object):
             self._rv_changed(text)
         self._safe(work)
 
-    def _rv_on_move_correct(self, sender, args):
-        pairs = [(e, r.target_id) for r in self._rv_selected() for e in r.eids
-                 if r.status == audit.BAD and r.movable and r.target_id is not None]
-        if pairs:
-            self._rv_move(pairs, label='Move to target worksets')
+    # one move button: Recommended, or the workset picked in the list ---
+    def _rv_fill_move_list(self, names, pick=None):
+        """Recommended, then the worksets, then "+ New workset...".
+        Recommended is picked unless a workset was just made (pick)."""
+        mono = self.FindResource('Mono')
+        items = []
+        for i, text in enumerate([REC_LABEL] + names + [NEW_WS_LABEL]):
+            item = ComboBoxItem()
+            item.Content = text
+            item.FontFamily = mono if 0 < i <= len(names) else UI_FONT
+            items.append(item)
+        self.rvMoveToWs.ItemsSource = items
+        self.rvMoveToWs.SelectedIndex = names.index(pick) + 1 if pick in names else 0
+        self.rv_move_last = self.rvMoveToWs.SelectedIndex
+        self._rv_move_look()
 
-    # "+ New workset..." at the end of the Move to list ------------------
+    def _rv_move_ws(self):
+        """The workset picked in the list; None for Recommended."""
+        i = self.rvMoveToWs.SelectedIndex
+        if 1 <= i <= len(self.rv_move_ids):
+            return self.rv_move_ids[i - 1]
+        return None
+
+    def _rv_move_look(self):
+        """The closed list shows a workset name in the workset font."""
+        self.rvMoveToWs.FontFamily = (self.FindResource('Mono') if self._rv_move_ws() is not None
+                                      else UI_FONT)
+
+    def _rv_on_move(self, sender, args):
+        ws = self._rv_move_ws()
+        if ws is None:
+            pairs = [(e, r.target_id) for r in self._rv_selected() for e in r.eids
+                     if r.status == audit.BAD and r.movable and r.target_id is not None]
+            if pairs:
+                self._rv_move(pairs, label='Move to recommended worksets')
+            return
+        eids = [e for r in self._rv_selected() for e in r.eids]
+
+        def work():
+            # the lock is read per type for the list; check each selected element
+            pairs, skipped = [], 0
+            for e in eids:
+                el = self.doc.GetElement(common.make_eid(e))
+                if el is not None and core.partition_param(el) is None:
+                    skipped += 1
+                else:
+                    pairs.append((e, ws))
+            self._rv_move(pairs, approve_ws=ws, label='Move and approve', skipped=skipped)
+        if eids:
+            self._safe(work)
+
+    # "+ New workset..." at the end of the list --------------------------
     def _rv_on_move_ws_changed(self, sender, args):
         if self.rv_filling:
             return
         i = self.rvMoveToWs.SelectedIndex
-        if i != len(self.rv_move_ids):
+        if i != len(self.rv_move_ids) + 1:
             self.rv_move_last = i
+            self._rv_move_look()
+            self._rv_buttons()
             return
         # put the list back, then ask for the name
         self.rv_filling = True
@@ -745,16 +938,17 @@ class ReviewPage(object):
         self.Dispatcher.BeginInvoke(Action(self._rv_new_ws_show))
 
     def _rv_new_ws_show(self):
-        for c in (self.rvMoveToWs, self.rvMoveTo):
-            c.Visibility = HIDDEN
+        self._rv_tip_hide()
+        self.rvMoveToBox.Visibility = HIDDEN
         self.rvNewWs.Visibility = VISIBLE
         self.rvNewWsName.Text = u''
         self.rvNewWsName.Focus()
+        self._rv_buttons()
 
     def _rv_new_ws_hide(self):
         self.rvNewWs.Visibility = HIDDEN
-        for c in (self.rvMoveToWs, self.rvMoveTo):
-            c.Visibility = VISIBLE
+        self.rvMoveToBox.Visibility = VISIBLE
+        self._rv_buttons()
 
     def _rv_on_new_ws_key(self, sender, args):
         key = str(args.Key)
@@ -771,28 +965,9 @@ class ReviewPage(object):
             self.rv_move_pick = name
             self._rv_load(self.rv_ws)
             self.fill_ws_grid()
-            self.status(u'Workset "{}" created. Select elements and press Move to put them on it.'.format(name))
+            self.status(u'Workset "{}" created and picked in the list. Select elements and press '
+                        u'Move to workset.'.format(name))
         self._safe(work)
-
-    def _rv_on_move_to(self, sender, args):
-        i = self.rvMoveToWs.SelectedIndex
-        if not (0 <= i < len(self.rv_move_ids)):
-            return
-        ws = self.rv_move_ids[i]
-        eids = [e for r in self._rv_selected() for e in r.eids]
-
-        def work():
-            # the lock is read per type for the list; check each selected element
-            pairs, skipped = [], 0
-            for e in eids:
-                el = self.doc.GetElement(common.make_eid(e))
-                if el is not None and core.partition_param(el) is None:
-                    skipped += 1
-                else:
-                    pairs.append((e, ws))
-            self._rv_move(pairs, approve_ws=ws, label='Move and approve', skipped=skipped)
-        if eids:
-            self._safe(work)
 
     def _rv_approve(self, changes, text):
         def work():
@@ -813,3 +988,212 @@ class ReviewPage(object):
             eids = [e for r in rows for e in r.eids]
             self._rv_approve(dict((e, None) for e in eids),
                              u'Approval revoked for {}.'.format(_plural(len(eids), 'element')))
+
+    # ------------------------------------------------------------------
+    # the tip: a card above the list, pointing at it. A small copy of the
+    # list opens, its highlight steps down to a workset and picks it, and
+    # the list goes back to Recommended. It plays TIP_PLAYS times, then the
+    # card fades away. It takes no focus, never blocks the page (clicks
+    # outside it go through), and the pointer over it pauses it.
+    # ------------------------------------------------------------------
+    def _rv_tip_init(self):
+        self.rv_tip_due = True        # once per window, when the page first shows
+        self.rv_tip_at = 0            # the step of TIP_SCRIPT, counted over all plays
+        self.rv_tip_leaving = False
+        self.rv_tip_stepper = DispatcherTimer()
+        self.rv_tip_stepper.Tick += lambda s, e: self._rv_tip_tick()
+        self.rvTipShow.Click += lambda s, e: self._rv_tip_show()
+        self.rvTipSkip.Click += lambda s, e: self._rv_tip_hide()
+        self.rvTipNever.Click += lambda s, e: self._rv_tip_never()
+        self.rvTip.MouseEnter += lambda s, e: self.rv_tip_stepper.Stop()
+        self.rvTip.MouseLeave += lambda s, e: self._rv_tip_resume()
+        self.pageRev.SizeChanged += lambda s, e: self._rv_tip_place()
+
+    def _rv_tip_on_page(self):
+        """The page is showing: the tip comes up on its own the first
+        TIP_AUTO_TIMES times, unless turned off."""
+        if not self.rv_tip_due:
+            return
+        self.rv_tip_due = False
+        seen = common.load_settings().get('review_tip') or {}
+        shown = int(seen.get('shown') or 0)
+        if seen.get('off') or shown >= TIP_AUTO_TIMES:
+            return
+        self._rv_tip_save(shown=shown + 1)
+        # after the page is laid out, so the card can find the list
+        self.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, Action(self._rv_tip_show))
+
+    def _rv_tip_save(self, **values):
+        settings = common.load_settings()
+        tip = dict(settings.get('review_tip') or {})
+        tip.update(values)
+        settings['review_tip'] = tip
+        common.save_settings(settings)
+
+    def _rv_tip_animate(self):
+        return bool(SystemParameters.ClientAreaAnimation)
+
+    def _rv_tip_ease(self, mode=EasingMode.EaseOut):
+        ease = QuadraticEase()
+        ease.EasingMode = mode
+        return ease
+
+    def _rv_tip_place(self):
+        """Above the list, the point at its middle, on whole pixels so the
+        text stays sharp."""
+        tip = self.rvTip
+        if tip.Visibility != VISIBLE:
+            return
+        layer = self.rvTipLayer
+        combo = self.rvMoveToWs
+        self.UpdateLayout()
+        at = combo.TranslatePoint(Point(0, 0), layer)
+        middle = at.X + combo.ActualWidth / 2.0
+        left = round(max(0.0, min(middle - 32.0, layer.ActualWidth - tip.Width)))
+        Canvas.SetLeft(tip, left)
+        Canvas.SetTop(tip, round(at.Y - tip.ActualHeight - 8))
+        point = self.rvTipPoint.Margin
+        point.Left = round(middle - left - 8)
+        self.rvTipPoint.Margin = point
+
+    def _rv_tip_show(self):
+        if self._page() != 4 or self.rvMoveToBox.Visibility != VISIBLE:
+            return
+        self.rv_tip_leaving = False
+        self.rv_tip_stepper.Stop()
+        tip = self.rvTip
+        tip.Visibility = VISIBLE
+        self._rv_tip_place()
+        drop = self.rvTipDrop
+        drop.BeginAnimation(UIElement.OpacityProperty, None)
+        if not self._rv_tip_animate():
+            # Windows animations off: a still card, the list open on
+            # Recommended, gone after a while
+            tip.BeginAnimation(UIElement.OpacityProperty, None)
+            tip.Opacity = 1.0
+            drop.Opacity = 1.0
+            self._rv_tip_chip(REC_LABEL, True)
+            self._rv_tip_row(0, False)
+            self.rv_tip_at = len(TIP_SCRIPT) * TIP_PLAYS - 1    # the next tick ends it
+            self.rv_tip_stepper.Interval = TimeSpan.FromSeconds(TIP_STILL_SECONDS)
+            self.rv_tip_stepper.Start()
+            return
+        drop.Opacity = 0.0
+        fade = DoubleAnimation(0.0, 1.0, Duration(TimeSpan.FromMilliseconds(300)))
+        rise = DoubleAnimation(10.0, 0.0, Duration(TimeSpan.FromMilliseconds(360)))
+        rise.EasingFunction = self._rv_tip_ease()
+        rise.Completed += lambda s, e: self._rv_tip_settle()
+        tip.BeginAnimation(UIElement.OpacityProperty, fade)
+        tip.RenderTransform.BeginAnimation(TranslateTransform.YProperty, rise)
+        self.rv_tip_at = 0
+        self._rv_tip_run()
+
+    def _rv_tip_settle(self):
+        """In place: plain values, no animation left on the card, so WPF
+        draws its text as sharp as the rest of the window."""
+        if self.rv_tip_leaving:
+            return
+        tip = self.rvTip
+        tip.BeginAnimation(UIElement.OpacityProperty, None)
+        tip.Opacity = 1.0
+        tip.RenderTransform.BeginAnimation(TranslateTransform.YProperty, None)
+        tip.RenderTransform.Y = 0.0
+
+    def _rv_tip_resume(self):
+        if self.rvTip.Visibility == VISIBLE and not self.rv_tip_leaving:
+            self.rv_tip_stepper.Start()
+
+    def _rv_tip_tick(self):
+        self.rv_tip_stepper.Stop()
+        self.rv_tip_at += 1
+        if self.rv_tip_at >= len(TIP_SCRIPT) * TIP_PLAYS:
+            self._rv_tip_hide(slow=True)
+            return
+        self._rv_tip_run()
+
+    def _rv_tip_run(self):
+        """This step of the small list, then time the next one."""
+        name, ms = TIP_SCRIPT[self.rv_tip_at % len(TIP_SCRIPT)]
+        if name == 'reset':                 # closed, on Recommended; the real list pulses
+            self._rv_tip_chip(REC_LABEL, False)
+            self._rv_tip_drop(False)
+            self._rv_tip_row(0, False)
+            self._rv_tip_pulse()
+        elif name == 'open':
+            self._rv_tip_chip(REC_LABEL, True)
+            self._rv_tip_drop(True)
+        elif name == 'row1':
+            self._rv_tip_row(1, True)
+        elif name == 'row2':
+            self._rv_tip_row(2, True)
+        elif name == 'pick':
+            self._rv_tip_chip(self.rvTipPick.Text, False)
+            self._rv_tip_drop(False)
+        self.rv_tip_stepper.Interval = TimeSpan.FromMilliseconds(ms)
+        self.rv_tip_stepper.Start()
+
+    def _rv_tip_chip(self, text, open_):
+        """The small list's closed box: its text, and an accent edge while open."""
+        chip_text = self.rvTipChipText
+        changed = chip_text.Text != text
+        chip_text.Text = text
+        chip_text.FontFamily = UI_FONT if text == REC_LABEL else self.FindResource('Mono')
+        self.rvTipChip.BorderBrush = self.FindResource('Accent' if open_ else 'Line')
+        if changed and self._rv_tip_animate():
+            chip_text.BeginAnimation(UIElement.OpacityProperty,
+                                     DoubleAnimation(0.2, 1.0, Duration(TimeSpan.FromMilliseconds(320))))
+
+    def _rv_tip_drop(self, open_):
+        drop = self.rvTipDrop
+        ms = 240 if open_ else 280
+        drop.BeginAnimation(UIElement.OpacityProperty,
+                            DoubleAnimation(1.0 if open_ else 0.0, Duration(TimeSpan.FromMilliseconds(ms))))
+        if open_:
+            slide = DoubleAnimation(-6.0, 0.0, Duration(TimeSpan.FromMilliseconds(ms)))
+            slide.EasingFunction = self._rv_tip_ease()
+            drop.RenderTransform.BeginAnimation(TranslateTransform.YProperty, slide)
+
+    def _rv_tip_row(self, row, slide):
+        """Move the highlight to this row of the small list."""
+        move = self.rvTipHi.RenderTransform
+        y = row * TIP_ROW
+        if slide and self._rv_tip_animate():
+            step = DoubleAnimation(y, Duration(TimeSpan.FromMilliseconds(420)))
+            step.EasingFunction = self._rv_tip_ease(EasingMode.EaseInOut)
+            move.BeginAnimation(TranslateTransform.YProperty, step)
+        else:
+            move.BeginAnimation(TranslateTransform.YProperty, None)
+            move.Y = y
+
+    def _rv_tip_pulse(self):
+        """The real list glows once."""
+        pulse = DoubleAnimation(0.0, 0.9, Duration(TimeSpan.FromMilliseconds(700)))
+        pulse.AutoReverse = True
+        self.rvTipRing.BeginAnimation(UIElement.OpacityProperty, pulse)
+
+    def _rv_tip_hide(self, slow=False):
+        self.rv_tip_stepper.Stop()
+        self.rv_tip_leaving = True
+        ring = self.rvTipRing
+        ring.BeginAnimation(UIElement.OpacityProperty, None)
+        ring.Opacity = 0.0
+        tip = self.rvTip
+        if tip.Visibility != VISIBLE:
+            return
+        if not self._rv_tip_animate():
+            tip.Visibility = HIDDEN
+            return
+        # at the end of its plays it fades slowly; Skip and Esc are quick
+        ms = 700 if slow else 180
+        fade = DoubleAnimation(tip.Opacity, 0.0, Duration(TimeSpan.FromMilliseconds(ms)))
+        fade.Completed += lambda s, e: self._rv_tip_gone()
+        tip.BeginAnimation(UIElement.OpacityProperty, fade)
+
+    def _rv_tip_gone(self):
+        if self.rv_tip_leaving and self.rvTip.Opacity < 0.05:
+            self.rvTip.Visibility = HIDDEN
+
+    def _rv_tip_never(self):
+        self._rv_tip_save(off=True)
+        self._rv_tip_hide()
+        self.status(u'The tip will not come up on its own again. The ? beside the list shows it.')

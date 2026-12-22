@@ -23,6 +23,10 @@ Stored in each user's record (see imm_ws_store):
   "gone": {"<filter id>": "<iso time deleted>"}
 The newest edit of a filter wins between users; a deletion wins over older
 edits.
+
+A rule may also carry "pa": 1, meaning "every type parameter with this
+name". A family's own type parameters (a door's Panel Material, say) are a
+separate parameter in each family, so one rule covers them all by name.
 """
 import uuid
 
@@ -33,10 +37,11 @@ from System.Collections.Generic import HashSet, List
 
 from Autodesk.Revit.DB import (
     BuiltInParameter, CheckoutStatus, ElementFilter,
-    ElementId, ElementMulticategoryFilter, ElementParameterFilter,
+    ElementId, ElementIdSetFilter, ElementIsElementTypeFilter,
+    ElementMulticategoryFilter, ElementParameterFilter,
     FilteredElementCollector, LabelUtils, LogicalAndFilter, LogicalOrFilter,
     ParameterElement, ParameterFilterElement, ParameterFilterRuleFactory,
-    ParameterFilterUtilities,
+    ParameterFilterUtilities, RevitLinkInstance,
     StorageType, UnitFormatUtils, WorksharingUtils
 )
 
@@ -175,7 +180,7 @@ def _clean_set(data):
             out['items'].append(_clean_set(item))
         elif isinstance(item, dict):
             rule = new_rule()
-            rule.update(dict((k, item[k]) for k in item if k in rule or k == 'u'))
+            rule.update(dict((k, item[k]) for k in item if k in rule or k in ('u', 'pa')))
             try:
                 rule['p'] = int(rule['p']) if rule['p'] is not None else None
             except Exception:
@@ -293,6 +298,7 @@ class ParamInfo(object):
         self.name = name
         self.kind = None
         self.spec = None      # ForgeTypeId TypeId string for numbers
+        self.by_name = False  # one per family: rules match them all by name
 
     def __repr__(self):
         return self.name
@@ -355,6 +361,13 @@ def _elements_of(doc, cat_ids, types_too=True):
     return _chain(types, inst)
 
 
+def _types_of(doc, cat_ids):
+    for c in cat_ids:
+        for t in FilteredElementCollector(doc).OfCategoryId(common.make_eid(c)) \
+                .WhereElementIsElementType():
+            yield t
+
+
 def _chain(*iterables):
     for it in iterables:
         for x in it:
@@ -402,6 +415,93 @@ def extra_param_ids():
             except Exception:
                 pass
     return out
+
+
+TYPE_SUFFIX = ' (type)'
+
+
+def real_name(label):
+    """The parameter name behind a label in the list."""
+    if label and label.endswith(TYPE_SUFFIX):
+        return label[:-len(TYPE_SUFFIX)]
+    return label
+
+
+# A link's Shared Site (the named position it sits at in shared coordinates).
+# Revit cannot filter on it, so these rules are checked here.
+SITE_PID = int(BuiltInParameter.RVT_SHARED_SITE_NAME) if hasattr(BuiltInParameter, 'RVT_SHARED_SITE_NAME') else -1007720
+NOT_SHARED = '<Not Shared>'
+LOCATION_MARK = ' : location '
+
+
+def link_site(link):
+    """The Shared Site a link instance is placed at, as Revit names it in the
+    instance's name ("file.rvt : 1 : location Site A")."""
+    try:
+        name = link.Name or ''
+    except Exception:
+        return NOT_SHARED
+    if LOCATION_MARK in name:
+        return name.split(LOCATION_MARK, 1)[1].strip() or NOT_SHARED
+    return NOT_SHARED
+
+
+def _storage_none(p):
+    try:
+        return int(p.StorageType) == 0
+    except Exception:
+        return True
+
+
+def type_params(doc, cat_ids):
+    """{name: set(pid)} for the type parameters the types of every one of
+    these categories have, matched by name (a family's own parameters are a
+    separate parameter in each family)."""
+    out = None
+    for c in cat_ids:
+        names = {}
+        try:
+            types = FilteredElementCollector(doc).OfCategoryId(common.make_eid(c)) \
+                .WhereElementIsElementType()
+        except Exception:
+            types = []
+        for t in types:
+            for p in t.Parameters:
+                if _storage_none(p):
+                    continue
+                try:
+                    names.setdefault(p.Definition.Name, set()).add(common.eid_int(p.Id))
+                except Exception:
+                    continue
+        if out is None:
+            out = names
+        else:
+            out = dict((n, out[n] | names[n]) for n in out if n in names)
+    return out or {}
+
+
+def ids_named(doc, cat_ids, name, cache=None):
+    """The type parameters of these categories with this name (one per
+    family that has it, families loaded later included)."""
+    key = tuple(sorted(cat_ids or []))
+    if cache is None:
+        cache = {}
+    if key not in cache:
+        cache[key] = type_params(doc, cat_ids or [])
+    return cache[key].get(name) or set()
+
+
+def _family_param(doc, pid):
+    """A family's own parameter (not shared, not built in): each family
+    has its own, so rules match it by name."""
+    if pid < 0:
+        return False
+    try:
+        from Autodesk.Revit.DB import SharedParameterElement
+        el = doc.GetElement(common.make_eid(pid))
+        return isinstance(el, ParameterElement) and not isinstance(el, SharedParameterElement)
+    except Exception:
+        return False
 
 
 def _params_on_elements(doc, cat_ids, limit=200):
@@ -465,6 +565,22 @@ def common_params(doc, cat_ids, scan_limit=1500):
         if pid not in pids:
             pids.append(pid)
     infos = dict((pid, ParamInfo(pid, param_name(doc, pid))) for pid in pids)
+    # every type parameter too, also those Revit's Filters dialog leaves out
+    # (a family's own Frame Material, a link's File Name): Revit's element
+    # filters still check them on the instances
+    have = dict((i.name, i) for i in infos.values())
+    for name, ids in sorted(type_params(doc, cat_ids).items()):
+        label = name
+        if name in have:
+            if not set(i for i in ids if i > 0) - set([have[name].id]):
+                continue             # the same parameter Revit offers
+            # a different parameter of the same name (Revit's built-in
+            # Frame Material is text; a door family's is a material)
+            label = name + TYPE_SUFFIX
+            ids = ids - set([have[name].id])
+        pid = min(ids)
+        info = infos[pid] = ParamInfo(pid, label)
+        info.by_name = any(_family_param(doc, i) for i in ids)
     todo = set(infos)
     defs = {}
     n = 0
@@ -484,6 +600,8 @@ def common_params(doc, cat_ids, scan_limit=1500):
             info = infos[pid]
             info.kind = _kind_of(p.StorageType, spec)
             info.spec = spec if info.kind == K_NUMBER else None
+            if _storage_none(p) and pid != SITE_PID:
+                info.kind = None      # nothing to compare (Project Information...)
             todo.discard(pid)
     for pid in todo:
         info = infos[pid]
@@ -503,7 +621,9 @@ def common_params(doc, cat_ids, scan_limit=1500):
             storage = None
         info.kind = _kind_of(storage, spec)
         info.spec = spec if info.kind == K_NUMBER else None
-    out = list(infos.values())
+        if storage is not None and int(storage) == 0 and pid != SITE_PID:
+            info.kind = None          # nothing to compare (Project Information...)
+    out = [i for i in infos.values() if i.kind is not None]
     out.sort(key=lambda i: i.name.lower())
     return out
 
@@ -525,17 +645,33 @@ def _storage_from_spec(spec):
     return StorageType.String
 
 
-def existing_values(doc, cat_ids, pid, kind, limit=4000, max_values=200):
+def existing_values(doc, cat_ids, pid, kind, limit=4000, max_values=200, name=None):
     """Values already used in the model, for the value list (Revit shows the
-    same). Returns [(text, value)] sorted by text."""
+    same). Returns [(text, value)] sorted by text. name: the rule covers
+    every family's type parameter of that name: read those."""
     seen = {}
+    if pid == SITE_PID:
+        for link in FilteredElementCollector(doc).OfClass(RevitLinkInstance):
+            text = link_site(link)
+            seen[text] = text
+        return sorted(seen.items(), key=lambda kv: kv[0].lower())
     defs = {}
     n = 0
-    for el in _elements_of(doc, cat_ids):
+    wanted = None
+    if name:
+        wanted = set([pid]) | set(i for i in ids_named(doc, cat_ids, real_name(name)) if i > 0)
+    for el in _elements_of(doc, cat_ids, types_too=True) if not wanted else _types_of(doc, cat_ids):
         if n >= limit or len(seen) >= max_values:
             break
         n += 1
-        p = get_param(doc, el, pid, defs)
+        if wanted:
+            p = None
+            for q in el.Parameters:
+                if common.eid_int(q.Id) in wanted:
+                    p = q
+                    break
+        else:
+            p = get_param(doc, el, pid, defs)
         if p is None or not p.HasValue:
             continue
         try:
@@ -620,11 +756,41 @@ def rule_complete(rule):
     return rule.get('v') is not None
 
 
-def _rule_filter(rule):
-    if not rule_complete(rule):
-        return None
+def _nothing():
+    """A filter no element passes."""
+    return LogicalAndFilter(ElementIsElementTypeFilter(False), ElementIsElementTypeFilter(True))
+
+
+def text_passes(op, have, want):
+    """A text rule checked here, the way Revit checks it (ignoring case)."""
+    if op == 'val':
+        return have not in ('', NOT_SHARED)
+    if op == 'noval':
+        return have in ('', NOT_SHARED)
+    a = (have or u'').lower()
+    b = (u'{}'.format(want or u'')).lower()
+    return {'eq': a == b, 'ne': a != b,
+            'has': b in a, 'nhas': b not in a,
+            'bw': a.startswith(b), 'nbw': not a.startswith(b),
+            'ew': a.endswith(b), 'new': not a.endswith(b),
+            'gt': a > b, 'ge': a >= b, 'lt': a < b, 'le': a <= b}.get(op, False)
+
+
+def _site_filter(rule, doc):
+    """Links whose Shared Site passes the rule, as an id filter (Revit has
+    no filter for it)."""
+    if doc is None:
+        return _nothing()
+    ids = List[ElementId]()
+    for link in FilteredElementCollector(doc).OfClass(RevitLinkInstance):
+        if text_passes(rule['o'], link_site(link), rule.get('v')):
+            ids.Add(link.Id)
+    return ElementIdSetFilter(ids) if ids.Count else _nothing()
+
+
+def _one_rule(rule, pid):
     F = ParameterFilterRuleFactory
-    pid = common.make_eid(rule['p'])
+    pid = common.make_eid(pid)
     op = rule['o']
     method = getattr(F, OP_METHOD[op])
     if op in NO_VALUE_OPS:
@@ -645,10 +811,29 @@ def _rule_filter(rule):
     return ElementParameterFilter(fr)
 
 
-def set_filter(rule_set):
+def _rule_filter(rule, doc=None, names=None, cats=None):
+    if not rule_complete(rule):
+        return None
+    if rule['p'] == SITE_PID:
+        return _site_filter(rule, doc)
+    pids = [rule['p']]
+    if rule.get('pa') and doc is not None and rule.get('pn'):
+        # every family's parameter of this name, also families loaded later
+        pids = sorted(set(pids) | set(i for i in ids_named(doc, cats, real_name(rule['pn']), names)
+                                      if i > 0))
+    parts = [f for f in (_one_rule(rule, p) for p in pids) if f is not None]
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return parts[0]
+    return LogicalOrFilter(List[ElementFilter](parts))
+
+
+def set_filter(rule_set, doc=None, names=None, cats=None):
     parts = []
     for item in rule_set.get('items') or []:
-        f = set_filter(item) if is_set(item) else _rule_filter(item)
+        f = set_filter(item, doc, names, cats) if is_set(item) \
+            else _rule_filter(item, doc, names, cats)
         if f is not None:
             parts.append(f)
     if not parts:
@@ -686,9 +871,14 @@ def types_filter(type_ids):
     return LogicalOrFilter(List[ElementFilter](parts))
 
 
-def element_filter(f):
+def uses_site(f):
+    return not uses_types(f) and any(r.get('p') == SITE_PID for r in walk_rules(f.get('rules') or empty_set()))
+
+
+def element_filter(f, doc=None, names=None):
     """The whole filter (categories AND rules, or categories AND picked
-    types) as one Revit ElementFilter."""
+    types) as one Revit ElementFilter. doc: needed for Shared Site rules and
+    rules that match a parameter by name."""
     if not f.get('cats'):
         return None
     cats = ElementMulticategoryFilter(List[ElementId]([common.make_eid(c) for c in f['cats']]))
@@ -697,7 +887,7 @@ def element_filter(f):
         if picked is None:
             return None          # Types tab with nothing picked: catches nothing
         return LogicalAndFilter(cats, picked)
-    rules = set_filter(f.get('rules') or empty_set())
+    rules = set_filter(f.get('rules') or empty_set(), doc, names, f['cats'])
     if rules is None:
         return cats
     return LogicalAndFilter(cats, rules)
@@ -719,9 +909,21 @@ def revit_accepts(doc, f):
     if uses_types(f):
         return True
     try:
-        # thickness rules (EXTRA_PARAMS) are ours, not Revit's: leave them out
-        extra = extra_param_ids()
-        rules = _without_params(f.get('rules') or empty_set(), extra)
+        # rules on parameters Revit's dialog does not offer for any of these
+        # categories (thickness, type parameters, Shared Site) are checked
+        # here, not by Revit: leave them out
+        known = set()
+        for c in f.get('cats') or []:
+            try:
+                known |= set(common.eid_int(p) for p in
+                             ParameterFilterUtilities.GetFilterableParametersInCommon(
+                                 doc, List[ElementId]([common.make_eid(c)])))
+            except Exception:
+                pass
+        ours = set(r.get('p') for r in walk_rules(f.get('rules') or empty_set())
+                   if r.get('p') not in known or r.get('pa'))
+        ours |= extra_param_ids()
+        rules = _without_params(f.get('rules') or empty_set(), ours)
         flt = set_filter(rules)
         if flt is None:
             return True
@@ -740,15 +942,20 @@ class Compiled(object):
         self.ws = f['ws']
         self.cats = set(f['cats'])
         self.flt = flt
+        self.f = f
+        # Shared Site rules list the matching links: rebuilt per check so a
+        # link placed later is judged too
+        self.live = uses_site(f)
 
 
-def compile_all(filters, only_with_workset=True):
+def compile_all(filters, only_with_workset=True, doc=None):
     out = []
+    names = {}
     for f in filters:
         if only_with_workset and f.get('ws') is None:
             continue
         try:
-            flt = element_filter(f)
+            flt = element_filter(f, doc, names)
         except Exception:
             flt = None
         if flt is not None:
@@ -766,7 +973,8 @@ def first_match(compiled, el, cat=None):
         if cat not in c.cats:
             continue
         try:
-            if c.flt.PassesFilter(el):
+            flt = element_filter(c.f, el.Document) if c.live else c.flt
+            if flt is not None and flt.PassesFilter(el):
                 return c
         except Exception:
             continue
@@ -788,7 +996,7 @@ def placed_elements(doc, cat_ids):
 
 def count_matches(doc, f):
     """How many placed elements in the model this filter catches."""
-    flt = element_filter(f)
+    flt = element_filter(f, doc)
     if flt is None:
         return 0
     n = 0
@@ -961,7 +1169,7 @@ def _evidence(doc, core, f, sample=150):
     # 4. the elements it catches
     flt = None
     try:
-        flt = element_filter(f)
+        flt = element_filter(f, doc)
     except Exception:
         flt = None
     if flt is None:

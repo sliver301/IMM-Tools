@@ -465,7 +465,7 @@
                     </DataTemplate>
                   </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTemplateColumn Header="Target workset" Width="1.2*" CanUserSort="False">
+                <DataGridTemplateColumn Header="Recommended workset" Width="1.5*" CanUserSort="False">
                   <DataGridTemplateColumn.CellTemplate>
                     <DataTemplate>
                       <TextBlock Text="{Binding target}" FontFamily="{StaticResource Mono}" TextTrimming="CharacterEllipsis" ToolTip="{Binding target}" VerticalAlignment="Center"/>
@@ -497,29 +497,101 @@
         </Border>
 
         <DockPanel Grid.Row="2" Margin="0,12,0,0">
+          <!-- the buttons that act on selected rows: their tooltips (set in
+               imm_ws_review._rv_buttons) also show while disabled, to say why -->
           <Button x:Name="rvSelect" DockPanel.Dock="Right" Style="{StaticResource Btn}" Content="Select in Revit"
-                  ToolTip="Select the elements in Revit to use Revit's own tools on them."/>
+                  ToolTipService.ShowOnDisabled="True"/>
           <StackPanel Orientation="Horizontal">
-            <Button x:Name="rvMoveCorrect" Style="{StaticResource BtnPrimary}" Content="Move to target" Margin="0,0,8,0"
-                    ToolTip="Move the selected red elements to their target workset."/>
-            <Button x:Name="rvApprove" Style="{StaticResource Btn}" Content="Approve" Margin="0,0,8,0"
-                    ToolTip="Let the selected elements stay where they are. They turn green and are not reported again. Shared with the team on sync."/>
-            <Button x:Name="rvUnapprove" Style="{StaticResource Btn}" Content="Revoke approval"
-                    ToolTip="Green elements turn red again."/>
-            <Border Style="{StaticResource VRule}"/>
-            <TextBlock Text="Move to" Style="{StaticResource Label}"/>
-            <ComboBox x:Name="rvMoveToWs" Width="220" Margin="0,0,8,0" FontFamily="{StaticResource Mono}"/>
-            <Button x:Name="rvMoveTo" Style="{StaticResource Btn}" Content="Move"
-                    ToolTip="Move the selected elements to this workset and approve them there, whatever their filter says."/>
-            <!-- "+ New workset..." in the Move to list: name it here -->
+            <!-- one move: Recommended (each element to the workset its filter
+                 recommends) or any workset picked in the list -->
+            <Button x:Name="rvMoveTo" Style="{StaticResource BtnPrimary}" Content="Move to workset" Margin="0,0,8,0"
+                    ToolTipService.ShowOnDisabled="True"/>
+            <Grid x:Name="rvMoveToBox">
+              <ComboBox x:Name="rvMoveToWs" Width="220"/>
+              <!-- the tip's pulse around the list; never takes a click -->
+              <Border x:Name="rvTipRing" Margin="-4" CornerRadius="7" BorderThickness="2"
+                      BorderBrush="{DynamicResource Accent}" Opacity="0" IsHitTestVisible="False"/>
+            </Grid>
+            <!-- "+ New workset..." in the list: name it here -->
             <StackPanel x:Name="rvNewWs" Orientation="Horizontal" Visibility="Collapsed">
               <TextBox x:Name="rvNewWsName" Width="220" FontFamily="{StaticResource Mono}"
                        ToolTip="The new workset's name. Visible in all views, not claimed, not made active."/>
               <Button x:Name="rvNewWsOk" Style="{StaticResource Btn}" Content="Create" Margin="8,0,0,0"/>
               <Button x:Name="rvNewWsCancel" Style="{StaticResource Btn}" Content="Cancel" Margin="8,0,0,0"/>
             </StackPanel>
+            <Button x:Name="rvTipShow" Style="{StaticResource BtnIcon}" Content="&#xE897;" Margin="8,0,0,0"
+                    ToolTip="How Move to workset works"/>
+            <Border Style="{StaticResource VRule}"/>
+            <Button x:Name="rvApprove" Style="{StaticResource Btn}" Content="Approve" Margin="0,0,8,0"
+                    ToolTipService.ShowOnDisabled="True"/>
+            <Button x:Name="rvUnapprove" Style="{StaticResource Btn}" Content="Revoke approval"
+                    ToolTipService.ShowOnDisabled="True"/>
           </StackPanel>
         </DockPanel>
+
+        <!-- the Move to workset tip: floats above the list, takes no focus,
+             and clicks outside it go through to the page -->
+        <Canvas x:Name="rvTipLayer" Grid.RowSpan="3">
+          <!-- pixel-snapped, and the shadow sits on its own layer behind the
+               card: an effect on the card itself would blur its text -->
+          <StackPanel x:Name="rvTip" Visibility="Collapsed" Opacity="0" Width="340"
+                      UseLayoutRounding="True" SnapsToDevicePixels="True">
+            <StackPanel.RenderTransform><TranslateTransform/></StackPanel.RenderTransform>
+            <Grid>
+              <Border Background="{DynamicResource Card}" CornerRadius="8">
+                <Border.Effect>
+                  <DropShadowEffect BlurRadius="16" ShadowDepth="2" Direction="270" Opacity="0.25" Color="Black"/>
+                </Border.Effect>
+              </Border>
+              <Border Background="{DynamicResource Card}" BorderBrush="{DynamicResource Accent}" BorderThickness="1"
+                      CornerRadius="8" Padding="16,12,16,12">
+                <StackPanel>
+                  <TextBlock Text="Pick where to move" FontWeight="SemiBold" Foreground="{DynamicResource Fg}"/>
+                  <TextBlock Style="{StaticResource Hint}" TextWrapping="Wrap" Margin="0,4,0,0"
+                             Text="Recommended is picked by default: one press moves each element to the workset its filter recommends. Open the list to pick any other workset."/>
+                  <!-- a small copy of the list: it opens, the highlight steps
+                       down, a workset is picked, and it goes back to Recommended -->
+                  <StackPanel Width="200" HorizontalAlignment="Left" Margin="0,12,0,0">
+                    <Border x:Name="rvTipChip" Height="28" Padding="10,0" CornerRadius="4" BorderThickness="1"
+                            BorderBrush="{DynamicResource Line}" Background="{DynamicResource Bg}">
+                      <DockPanel>
+                        <TextBlock DockPanel.Dock="Right" Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="9"
+                                   Foreground="{DynamicResource Fg2}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="rvTipChipText" Text="Recommended" Foreground="{DynamicResource Fg}" VerticalAlignment="Center"/>
+                      </DockPanel>
+                    </Border>
+                    <Border x:Name="rvTipDrop" Margin="0,4,0,0" Padding="3" CornerRadius="6" BorderThickness="1"
+                            BorderBrush="{DynamicResource Line}" Background="{DynamicResource Bg}" Opacity="0">
+                      <Border.RenderTransform><TranslateTransform/></Border.RenderTransform>
+                      <Grid>
+                        <Grid.RowDefinitions>
+                          <RowDefinition Height="26"/>
+                          <RowDefinition Height="26"/>
+                          <RowDefinition Height="26"/>
+                        </Grid.RowDefinitions>
+                        <Border x:Name="rvTipHi" CornerRadius="4" Background="{DynamicResource Select}">
+                          <Border.RenderTransform><TranslateTransform/></Border.RenderTransform>
+                        </Border>
+                        <TextBlock Text="Recommended" Margin="8,0" VerticalAlignment="Center" Foreground="{DynamicResource Fg}"/>
+                        <TextBlock Grid.Row="1" Text="ARC_WALLS" Margin="8,0" VerticalAlignment="Center"
+                                   FontFamily="{StaticResource Mono}" Foreground="{DynamicResource Fg}"/>
+                        <TextBlock x:Name="rvTipPick" Grid.Row="2" Text="ARC_DOORS" Margin="8,0" VerticalAlignment="Center"
+                                   FontFamily="{StaticResource Mono}" Foreground="{DynamicResource Fg}"/>
+                      </Grid>
+                    </Border>
+                  </StackPanel>
+                  <StackPanel Orientation="Horizontal" Margin="0,12,0,0">
+                    <Button x:Name="rvTipSkip" Style="{StaticResource BtnSmall}" Content="Skip"/>
+                    <Button x:Name="rvTipNever" Style="{StaticResource BtnSmall}" Content="Don't show again" Margin="8,0,0,0"/>
+                  </StackPanel>
+                </StackPanel>
+              </Border>
+            </Grid>
+            <!-- the point, aimed at the list -->
+            <Path x:Name="rvTipPoint" Data="M0,0 L8,8 L16,0" Fill="{DynamicResource Card}" Stroke="{DynamicResource Accent}"
+                  StrokeThickness="1" HorizontalAlignment="Left" Margin="24,-1,0,0"/>
+          </StackPanel>
+        </Canvas>
       </Grid>
 
       <!-- ============== PAGE: WORKSET FILTERS (laid out like Revit's Filters dialog) ============== -->
